@@ -2191,7 +2191,10 @@ bool ContentLexer::next(Op &op) {
             }
             op.image = Val(), op.imageData = std::string_view();
             if (o.kw("ID")) {
-                // the data after one whitespace byte, up to an "EI" between whitespace (or the end); PDF 2.0: /L
+                // the data after one whitespace byte, up to an "EI" between whitespace (or the end); PDF 2.0: /L.
+                // "ID" CR LF: the two are one end of line (FastReport writes its inline JPEGs so; the LF left
+                // in front of the data, no decoder read it), unless the image's known size says the LF is its
+                // first byte: an unfiltered image of that size ending at an "EI" (decided below).
                 std::vector<Val> pairs;
                 for (size_t k = 0; k + 1 < args.size(); k += 2)
                     if (args[k].t == NAME) pairs.push_back(args[k]), pairs.push_back(args[k + 1]);
@@ -2201,10 +2204,11 @@ bool ContentLexer::next(Op &op) {
                 if (!pairs.empty()) memcpy((void *)mem, pairs.data(), sizeof(Val) * pairs.size());
                 dict.v = mem, dict.n = (uint32_t)(pairs.size() / 2);
                 size_t q = p < n && isWs((uint8_t)d[p]) ? p + 1 : p;
+                bool crlf = q > p && d[p] == '\r' && q < n && d[q] == '\n';
                 Val L = dict.get("L");
                 if (L.t == NUL) L = dict.get("Length");
                 bool lengthKnown = L.t == INT && L.i >= 0 && (uint64_t)L.i <= n - q;
-                size_t from = q + (lengthKnown ? (size_t)L.i : 0);
+                size_t skip = lengthKnown ? (size_t)L.i : 0;   // (the "EI" is looked for after /L bytes)
                 size_t imageSize = lengthKnown ? (size_t)L.i : 0;
                 // Unfiltered inline images have an exact size. Their pixels may contain " EI ".
                 auto param = [&](const char *shortKey, const char *longKey) {
@@ -2231,17 +2235,24 @@ bool ContentLexer::next(Op &op) {
                     }
                 }
                 size_t e = n, after = n;
-                if (lengthKnown) {
-                    size_t expected = q + imageSize, end = expected;
+                // the image is imageSize bytes from start if whitespace and "EI" follow them
+                auto sized = [&](size_t start) {
+                    if (imageSize > n - start) return false;
+                    size_t expected = start + imageSize, end = expected;
                     while (end < n && isWs((uint8_t)d[end])) end++;
                     if (end > expected && n - end >= 2 && d[end] == 'E' && d[end + 1] == 'I' &&
                         (end + 2 == n || isWs((uint8_t)d[end + 2]) || isDelim((uint8_t)d[end + 2]))) {
                         e = expected, after = end + 2;
+                        return true;
                     }
-                }
+                    return false;
+                };
+                if (lengthKnown && !sized(q) && crlf && sized(q + 1)) q++;   // (its size fits from after the LF)
+                // (a filter's data does not begin with the rest of the line's end)
+                if (e == n && crlf && !(filter.t == NUL || (filter.t == ARRAY && !filter.n))) q++;
                 // Without a confirmed length, delimiters such as '%' can still be image data.
                 if (e == n)
-                    for (size_t s = from; s + 2 < n; s++)
+                    for (size_t s = std::min(n, q + skip); s + 2 < n; s++)
                         if (isWs((uint8_t)d[s]) && d[s + 1] == 'E' && d[s + 2] == 'I' && (s + 3 == n || isWs((uint8_t)d[s + 3]))) {
                             e = s, after = s + 3;
                             break;

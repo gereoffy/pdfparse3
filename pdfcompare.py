@@ -29,7 +29,7 @@ def parse(txt):
             objs[int(oid)] = rest
         elif l.startswith('page '):
             k = l.split()[1]
-            pages[int(k)] = [x for x in l.split() if x.startswith('ops=')][0]
+            pages[int(k)] = ' '.join(x for x in l.split() if x.startswith('ops=') or x.startswith('inline='))
         elif l.startswith('summary'): summary = l
     return objs, pages, summary
 

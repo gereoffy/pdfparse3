@@ -81,9 +81,12 @@ def main():
             c = page.get(b'/Contents')
             cd = p.deref(c)
             data = b'\n'.join(pdf2str._stream_data(p, x) for x in (cd if type(cd) == list else [c]))
-            n = sum(1 for op in pp.content_ops(data, maxops=10 ** 9))
+            n, inl = 0, []
+            for op, operands in pp.content_ops(data, maxops=10 ** 9):
+                n += 1
+                if op == b'BI': inl.append(bytes(operands[1]))
             nops += n
-            out.append('page %d ops=%d' % (k + 1, n))
+            out.append('page %d ops=%d' % (k + 1, n) + (' inline=%d:%d:%s' % (len(inl), sum(len(x) for x in inl), md5s(b''.join(inl))) if inl else ''))
     finally:
         sys.stdout = real
     print('summary objs=%d streams=%d decerr=%d pages=%d ops=%d crypt=%s' % (len(ids), nstreams, nerr, len(pages), nops,

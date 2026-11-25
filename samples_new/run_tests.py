@@ -167,6 +167,10 @@ def bi(s):
     with contextlib.redirect_stdout(io.StringIO()): return [(op,bytes(a[1]) if op==b'BI' else len(a)) for op,a in P.content_ops(s)]
 check('content_ops inline image: " EI " among the pixels of an unfiltered image',bi(b'BI /W 7 /H 1 /BPC 8 /CS /G ID x EI y! EI Q')==[(b'BI',b'x EI y!'),(b'Q',0)],str(bi(b'BI /W 7 /H 1 /BPC 8 /CS /G ID x EI y! EI Q')))
 check('content_ops inline image: one pixel after ID CR LF',bi(b'BI /W 1 /H 1 /BPC 8 /CS /G ID\r\n EI Q')==[(b'BI',b'\n'),(b'Q',0)],str(bi(b'BI /W 1 /H 1 /BPC 8 /CS /G ID\r\n EI Q')))
+# az ID utani CR LF egy sorveg (10.19), kiveve ha a szuretlen kep merete szerint az LF az elso pixel (a fenti teszt)
+check('content_ops inline image: filtered data after ID CR LF',bi(b'BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID\r\n41> EI Q')==[(b'BI',b'41>'),(b'Q',0)],str(bi(b'BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID\r\n41> EI Q')))
+check('content_ops inline image: unfiltered, its size fits after ID CR LF',bi(b'BI /W 1 /H 1 /BPC 8 /CS /G ID\r\nx EI Q')==[(b'BI',b'x'),(b'Q',0)],str(bi(b'BI /W 1 /H 1 /BPC 8 /CS /G ID\r\nx EI Q')))
+check('content_ops inline image: unfiltered, the LF after ID CR is its first pixel',bi(b'BI /W 2 /H 1 /BPC 8 /CS /G ID\r\nx EI Q')==[(b'BI',b'\nx'),(b'Q',0)],str(bi(b'BI /W 2 /H 1 /BPC 8 /CS /G ID\r\nx EI Q')))
 check('content_ops inline image: filtered, "EI" followed by a delimiter is data',bi(b'BI /W 4 /H 1 /BPC 8 /CS /G /F /A85 ID A EI%A~> EI Q')==[(b'BI',b'A EI%A~>'),(b'Q',0)],str(bi(b'BI /W 4 /H 1 /BPC 8 /CS /G /F /A85 ID A EI%A~> EI Q')))
 check('content_ops inline image: RGB rows, image mask, a size that does not fit',
       (bi(b'BI /W 2 /H 2 /BPC 8 /CS /RGB ID 0123 EI 6789 EI Q'),bi(b'BI /W 9 /H 2 /IM true ID a EI\nEI Q'),bi(b'BI /W 100 /H 100 /BPC 8 /CS /G ID ab EI Q'))==
@@ -274,11 +278,16 @@ for name in ('20a_rotate_beyond_int.pdf','20b_xrefstm_index_beyond_int.pdf','20c
     with contextlib.redirect_stdout(io.StringIO()): v=pdf.get_obj(3)[0]
     check(name[:3]+' number beyond an integer: the page is read',type(v)==dict and v.get(b'/Type')==b'/Page',str(v))
 
+# 21: inline JPEG, az ID utan CR LF: az adat a JPEG elejevel kezdodik
+pdf,out=run('21a_inline_jpeg_id_crlf.pdf')
+with contextlib.redirect_stdout(io.StringIO()): ops=list(P.content_ops(bytes(pdf.get_obj(4)[1].decode())))
+check('21a inline JPEG after ID CR LF: the data begins with the JPEG',[bytes(a[1]) for op,a in ops if op==b'BI']==[b'\xff\xd8\xff\xd9'] and [op for op,a in ops]==[b'q',b'cm',b'BI',b'Q'],str(ops)[:200])
+
 # pdfparse3.cpp (a C++ atirat): ha a pdfdump le van forditva (make), a 15-20-as mintak rajta is: nincs elszallas, es
 # ugyanaz az eredmeny, mint a pythonnal
 DUMP=os.path.join(os.path.dirname(HERE),'pdfdump')
 if os.path.exists(DUMP):
-    import subprocess
+    import subprocess,hashlib
     def cdump(name):
         r=subprocess.run([DUMP,os.path.join(HERE,name)],capture_output=True,timeout=120)
         return r.returncode,r.stdout.decode('latin-1').splitlines()
@@ -304,6 +313,8 @@ if os.path.exists(DUMP):
     for name in ('20b_xrefstm_index_beyond_int.pdf','20c_encrypt_v_beyond_int.pdf'):
         rc,l=cdump(name)
         check('cpp '+name[:3]+' read, one page',rc==0 and len(l)>0 and 'pages=1' in l[0],"rc=%d %s"%(rc,l[:1]))
+    rc,l=cdump('21a_inline_jpeg_id_crlf.pdf')
+    check('cpp 21a inline JPEG after ID CR LF: its 4 bytes',rc==0 and any(x.startswith('page 1 ') and x.endswith(' ops=4 inline=1:4:'+hashlib.md5(b'\xff\xd8\xff\xd9').hexdigest()[:8]) for x in l),str([x for x in l if x.startswith('page')]))
     ASAN=os.path.join(os.path.dirname(HERE),'pdfdump-asan')
     if os.path.exists(ASAN):     # (make asan: a definialatlan atalakitast csak a sanitizer latja)
         for name in ('20a_rotate_beyond_int.pdf','20b_xrefstm_index_beyond_int.pdf','20c_encrypt_v_beyond_int.pdf'):

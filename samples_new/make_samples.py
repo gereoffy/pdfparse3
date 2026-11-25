@@ -328,3 +328,9 @@ write('20b_xrefstm_index_beyond_int.pdf',build_xs(BASE,4,5,rows20,b'/Root 1 0 R/
 d,_,_=build(BASE+[(4,b'<</Filter/Standard/V '+BIG+b'/R '+BIG+b'/P -'+BIG+b'/O('+b'o'*32+b')/U('+b'u'*32+b')>>')])
 write('20c_encrypt_v_beyond_int.pdf',d.replace(b'/Root 1 0 R>>',b'/Root 1 0 R/Encrypt 4 0 R>>'))
 
+
+# 21: inline kep, amelynek az ID-je utan CR LF all (a FastReport igy irja a szamlak logoit: /F [/DCT], az adat egy JPEG).
+#     A ket byte egyutt egy sorveg: az adat az FF D8-cal kezdodik (eddig az LF az elejen maradt, es egy dekoder sem
+#     olvasta a kepet).
+CRLFCS=b'q 100 0 0 50 20 100 cm\rBI\r/W 4\r/H 2\r/CS /RGB\r/BPC 8\r/F [/DCT]\rID\r\n\xff\xd8\xff\xd9\rEI\rQ\n'
+d,_,_=build(TEXTBASE+[(4,stream(b'<<>>',CRLFCS))]); write('21a_inline_jpeg_id_crlf.pdf',d)

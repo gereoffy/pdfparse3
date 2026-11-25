@@ -3,7 +3,7 @@
 //
 // pdfdump: pdfparse3.cpp's view of a PDF, to compare with pdfparse3.py's (pdfdump.py writes the
 // same format): every object found, its value written canonically, its stream's decoded length
-// and MD5; the pages, their boxes and their content's operator count.
+// and MD5; the pages, their boxes, their content's operator count and its inline images (inline=count:bytes:MD5).
 //
 //   cc -std=c99 -O2 -c pdfcrypt.c -o pdfcrypt.o
 //   c++ -std=c++17 -O2 pdfdump.cpp pdfparse3.cpp pdfcrypt.o -lz -o pdfdump
@@ -128,13 +128,19 @@ int main(int argc, char **argv) {
         doc.contents(p, c);
         ContentLexer lx(c.data(), c.size());
         Op op;
-        size_t n = 0;
-        while (lx.next(op)) n++;
+        size_t n = 0, inl = 0;
+        std::string inlData;   // (the inline images' data one after the other)
+        while (lx.next(op)) {
+            n++;
+            if (op.name == "BI") inl++, inlData.append(op.imageData);
+        }
         ops += n;
         char b[256];
-        snprintf(b, sizeof b, "page %zu oid=%u box=%s,%s,%s,%s rotate=%d ops=%zu\n", k + 1, p.oid, fmtReal(p.crop[0]).c_str(), fmtReal(p.crop[1]).c_str(),
+        snprintf(b, sizeof b, "page %zu oid=%u box=%s,%s,%s,%s rotate=%d ops=%zu", k + 1, p.oid, fmtReal(p.crop[0]).c_str(), fmtReal(p.crop[1]).c_str(),
                  fmtReal(p.crop[2]).c_str(), fmtReal(p.crop[3]).c_str(), p.rotate, n);
         out += b;
+        if (inl) out += " inline=" + std::to_string(inl) + ":" + std::to_string(inlData.size()) + ":" + md5s(inlData.data(), inlData.size());
+        out += "\n";
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     printf("summary objs=%zu streams=%zu decerr=%zu pages=%zu ops=%zu mode=%s crypt=%s time=%.0fms\n", ids.size(), nstreams, nerr, np, ops,

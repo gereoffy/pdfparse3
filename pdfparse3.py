@@ -1070,10 +1070,14 @@ def content_ops(d,maxops=1000000):
                 continue
             if t==b'ID':
                 # az ID utan egy whitespace, az adat vege az "EI" (elotte es utana whitespace / adat vege). PDF 2.0: /L
+                # "ID" CR LF: a ketto egyutt egy sorveg (a FastReport igy irja az inline JPEG-eit; az adat elejen
+                # maradt LF-fel egy dekoder sem olvasta), kiveve ha a kep ismert merete szerint az LF az elso byte-ja
+                # (szuretlen kep, amely annyi byte utan "EI"-vel zarul: lent dol el)
                 dic={}
                 for k in range(0,len(ops)-1,2):
                     if type(ops[k])==bytes: dic[ops[k]]=ops[k+1]
                 q=p+1 if p<n and d[p] in WHITESPACE else p
+                crlf=q>p and d[p:p+1]==b'\r' and d[q:q+1]==b'\n'
                 L=dic.get(b'/L',dic.get(b'/Length'))
                 size=L if type(L)==int and 0<=L<=n-q else None
                 # szuretlen kep: az adat merete a kep mereteibol (sor = szelesseg x komponens x bit, byte-ra kerekitve).
@@ -1091,13 +1095,22 @@ def content_ops(d,maxops=1000000):
                         size=(w*colors*bits+7)//8*h
                 m=None
                 e=after=n
-                if size is not None:
+                def sized(s):
                     # az ismert meret utan (whitespace-ek utan) all az EI: ott a kep vege (utana hatarolo jel is johet)
-                    x=q+size
+                    x=s+size
+                    if x>n: return None
                     while x<n and d[x] in WHITESPACE: x+=1
-                    if x>q+size and d[x:x+2]==b'EI' and (x+2==n or d[x+2] in WHITESPACE or d[x+2] in b'()<>[]{}/%'): e,after=q+size,x+2
+                    if x>s+size and d[x:x+2]==b'EI' and (x+2==n or d[x+2] in WHITESPACE or d[x+2] in b'()<>[]{}/%'): return s+size,x+2
+                    return None
+                if size is not None:
+                    r=sized(q)
+                    if r is None and crlf:
+                        r=sized(q+1)       # (a merete az LF utantol illik)
+                        if r: q+=1
+                    if r: e,after=r
                 if e==n:
-                    m=re.compile(rb'[\x00\t\n\x0c\r ]EI(?=[\x00\t\n\x0c\r ]|$)').search(d,q+(L if type(L)==int and 0<L<=n-q else 0))
+                    if crlf and not (filt is None or filt==[]): q+=1   # (szurt adat nem a sorveg maradekaval kezdodik)
+                    m=re.compile(rb'[\x00\t\n\x0c\r ]EI(?=[\x00\t\n\x0c\r ]|$)').search(d,min(n,q+(L if type(L)==int and 0<L<=n-q else 0)))
                     if m: e,after=m.start(),m.end()
                 yield b'BI',[dic,d[q:e]]
                 p=after
