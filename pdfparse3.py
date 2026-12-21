@@ -330,7 +330,8 @@ def unpredict(d,parms):
 # A titkositott pdf-ek nagy resze csak tulajdonosi jelszoval (jogosultsag korlatozasra) titkositott: az ures felhasznaloi
 # jelszoval barmelyik nezo megnyitja. Ilyenkor a stringek es a streamek visszafejthetok, igy a JS / URI / csatolmany
 # keresese es a serules-ellenorzes is mukodik. RC4 (40-128 bit, R2-R4), AES-128 (AESV2, R4) es AES-256 (AESV3, R5/R6).
-# Kulso fuggoseg nelkul: az RC4 es az AES (tablazatos, FIPS-197) itt van megirva.
+# Kulso fuggoseg nelkul: az RC4 es az AES (tablazatos, FIPS-197) itt van megirva. Ha a cryptography csomag elerheto, az
+# AES-CBC visszafejtest az vegzi (CPythonnal ~1000x gyorsabb: hardveres AES), kulonben a sajat implementacio.
 
 PDF_PAD=bytes.fromhex('28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A')
 
@@ -412,7 +413,37 @@ def aes_key(key):
             dk.append(x)
     return w,dk,nr
 
+# opcionalis gyors ut: a cryptography csomag AES-CBC-je (lusta import az elso hasznalatkor). None: meg nem probaltuk,
+# False: nincs (vagy kikapcsolva: a tesztek False-ra allitjak), kulonben (key,iv,encrypt) -> encryptor / decryptor
+_fast_aes=None
+
+def _fast_aes_get():
+    global _fast_aes
+    if _fast_aes is None:
+        try:
+            from cryptography.hazmat.primitives.ciphers import Cipher,algorithms,modes
+            def ctx(key,iv,encrypt):
+                c=Cipher(algorithms.AES(key),modes.CBC(iv))
+                return c.encryptor() if encrypt else c.decryptor()
+            _fast_aes=ctx
+        except Exception:
+            _fast_aes=False
+    return _fast_aes
+
+def _fast_aes_cbc(key,iv,data,encrypt):
+    """ a cryptography-val (a csonka utolso blokk eldobva, mint a sajat implementacioban), vagy None: ha nincs, vagy
+    barmilyen hibanal (pl. rossz kulcs vagy IV hossz) a sajat implementacio fut, igy a hibak es az eredmeny ugyanazok """
+    fast=_fast_aes_get() if type(key)!=tuple else False
+    if not fast: return None
+    try:
+        c=fast(bytes(key),bytes(iv),encrypt)
+        return c.update(bytes(data[:len(data)//16*16]))+c.finalize()
+    except Exception:
+        return None
+
 def aes_cbc_decrypt(key,iv,data):
+    r=_fast_aes_cbc(key,iv,data,False)
+    if r is not None: return r
     w,dk,nr=key if type(key)==tuple else aes_key(key)
     T0,T1,T2,T3=AES_TD
     I=AES_INV
@@ -440,6 +471,8 @@ def aes_cbc_decrypt(key,iv,data):
 
 # (csak az R6 jelszo-hash-hez kell)
 def aes_cbc_encrypt(key,iv,data):
+    r=_fast_aes_cbc(key,iv,data,True)
+    if r is not None: return r
     w,dk,nr=aes_key(key)
     T0,T1,T2,T3=AES_TE
     S=AES_SBOX

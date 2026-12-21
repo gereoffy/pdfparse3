@@ -98,15 +98,31 @@ def test_lzw():
         assert P.LZWDecode(gen_samples.lzw_compress(data,early=0),1).decode()!=data   # rossz EarlyChange-dzsel elromlik 
 
 def test_crypt():
-    # FIPS-197 C.1 / C.3 (egy blokk, IV=0), CBC oda-vissza, RC4 tesztvektor, es az R6 hash
-    pt=bytes.fromhex('00112233445566778899aabbccddeeff')
-    for key,ct in [(bytes(range(16)),'69c4e0d86a7b0430d8cdb78070b4c55a'),(bytes(range(32)),'8ea2b7ca516745bfeafc49904b496089')]:
-        assert P.aes_cbc_encrypt(key,b'\0'*16,pt).hex()==ct
-        assert P.aes_cbc_decrypt(key,b'\0'*16,bytes.fromhex(ct))==pt
-    key=os.urandom(16); iv=os.urandom(16); data=os.urandom(16*50)
-    assert P.aes_cbc_decrypt(key,iv,P.aes_cbc_encrypt(key,iv,data))==data
-    assert P.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
-    assert len(P.pdf_hash_2b(b'',b'12345678',b''))==32
+    # FIPS-197 C.1 / C.3 (egy blokk, IV=0), CBC oda-vissza, RC4 tesztvektor, es az R6 hash. Az AES visszafejtes a sajat
+    # implementacioval, es ha elerheto, a cryptography csomaggal is (P._fast_aes: False = csak a sajat)
+    saved=P._fast_aes
+    try:
+        for fast in (False,None):
+            P._fast_aes=fast
+            pt=bytes.fromhex('00112233445566778899aabbccddeeff')
+            for key,ct in [(bytes(range(16)),'69c4e0d86a7b0430d8cdb78070b4c55a'),(bytes(range(32)),'8ea2b7ca516745bfeafc49904b496089')]:
+                assert P.aes_cbc_encrypt(key,b'\0'*16,pt).hex()==ct
+                assert P.aes_cbc_decrypt(key,b'\0'*16,bytes.fromhex(ct))==pt
+            key=os.urandom(16); iv=os.urandom(16); data=os.urandom(16*50)
+            assert P.aes_cbc_decrypt(key,iv,P.aes_cbc_encrypt(key,iv,data))==data
+            assert P.aes_cbc_decrypt(key,iv,P.aes_cbc_encrypt(key,iv,data)+b'xyz')==data   # csonka utolso blokk: eldobva
+            assert P.aes_cbc_decrypt(key,iv,b'')==b''
+            assert P.aes_cbc_decrypt(bytearray(key),memoryview(iv),bytearray(16*3))==P.aes_cbc_decrypt(key,iv,bytes(16*3))
+            assert P.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
+            assert len(P.pdf_hash_2b(b'',b'12345678',b''))==32
+        # a ket ut egyezese veletlen kulcsokon, IV-ken, hosszakon (128/192/256 bit)
+        for i in range(300):
+            key=os.urandom((16,24,32)[i%3]); iv=os.urandom(16); data=os.urandom(i*7)
+            P._fast_aes=False; a=P.aes_cbc_decrypt(key,iv,data); ae=P.aes_cbc_encrypt(key,iv,data)
+            P._fast_aes=None;  b=P.aes_cbc_decrypt(key,iv,data); be=P.aes_cbc_encrypt(key,iv,data)
+            assert a==b and ae==be
+    finally:
+        P._fast_aes=saved
 
 def test_objs_content():
     # objs_tree: teljes szerkezet (beagyazott dict / tomb, hivatkozas), num: valos szam bytes-kent is
