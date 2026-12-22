@@ -1,619 +1,622 @@
-# pdfparse3.py – működési dokumentáció
+# pdfparse3.py – technical documentation
 
-A repóban a PDF parser **két változata** van, a teszteszközeikkel:
+*[Magyar változat: README.hu.md](README.hu.md)*
 
-- **`pdfparse3.py`** (Python 3.8+ / pypy3): a teljes elemző, vagyis tartalomkinyerés, validálás és (a `pdf2str.py`-vel) szövegkinyerés. Erről szól az 1–12. fejezet. A kód a korábbi `pdfparse2.py` és `testpdf.py` összevonása, továbbfejlesztése.
-- **`pdfparse3.cpp`** (C++17): a pdfparse3.py objektum-réteg parser C++ átirata, ugyanazzal a hibatűréssel, de hiba-pontozás és tartalomszűrés nélkül. Lásd a [13. fejezetet](#13-c-átirat-pdfparse3cpp).
-- **Teszteszközök:** a `samples_new/run_tests.py` mindkét változatot ellenőrzi a mintákon (11. fejezet); a `pdfdump` (C++) és a `pdfdump.py` (Python) ugyanabban a formátumban írja ki, mit olvasott egy PDF-ből, a `pdfcompare.py` pedig összeveti a kettőt (13. fejezet, `Makefile`).
+The repository contains **two variants** of the PDF parser, together with their test tools:
 
-## 1. Cél és áttekintés
+- **`pdfparse3.py`** (Python 3.8+ / pypy3): the full parser, i.e. content extraction, validation and (with `pdf2str.py`) text extraction. Chapters 1–12 describe this one. The code is the merged and further developed successor of the earlier `pdfparse2.py` and `testpdf.py`.
+- **`pdfparse3.cpp`** (C++17): a C++ port of the object-layer parser of pdfparse3.py, with the same fault tolerance, but without error scoring and content filtering. See [chapter 13](#13-c-port-pdfparse3cpp).
+- **Test tools:** `samples_new/run_tests.py` checks both variants on the samples (chapter 11); `pdfdump` (C++) and `pdfdump.py` (Python) print what they have read from a PDF in the same format, and `pdfcompare.py` compares the two (chapter 13, `Makefile`).
 
-A `pdfparse3.py` egy **megengedő PDF-elemző**, amelyre három feladat épül:
+## 1. Purpose and overview
 
-1. **Tartalom kinyerése** a PDF-ből (vírus- és tartalomszűréshez): beágyazott JavaScript, csatolmányok (`/EmbeddedFile`), Launch action célok, URL-ek és `javascript:` URI-k, valamint a PDF elé/után fűzött HTML. A titkosított (üres felhasználói jelszavas) fájlokat visszafejti.
-2. **Konzisztencia-ellenőrzés** (validálás): a szintaktikai, tömörítési és kereszthivatkozási (xref) hibák felderítése, és a **sérülés** (csonka fájl, adatvesztés, sorvége-konverzió, sérült tömörített adat) megkülönböztetése az író programok ártalmatlan szabálytalanságaitól, egy kalibrált pontszámmal (2.4–2.5).
-3. **Szövegkinyerés** (`pdf2str.py`, 4.5): az első oldal(ak) szövege, pl. szöveg alapú spamszűréshez, a parser objektum-elérésére (4.4) építve.
+`pdfparse3.py` is a **lenient PDF parser** that serves three tasks:
 
-Ez a parser nem PDF-megjelenítő: fontokat, képeket nem rajzol, az oldalak tartalmát csak a szövegkinyerés olvassa. Ami érdekli, az a fájl szerkezete és a benne rejtett aktív tartalom. Az alapelv: *amit csak tud, feldolgoz; a hibákat nem kivételként dobja, hanem megszámolja*. Ezért a hibás, csonka, sérült fájlokon is végigfut, és lehetőleg egyetlen, jól megnevezett hibát ad egy jelenségre (nem százat egy rossz xref-tábla minden sorára).
+1. **Content extraction** from the PDF (for virus and content filtering): embedded JavaScript, attachments (`/EmbeddedFile`), Launch action targets, URLs and `javascript:` URIs, and HTML prepended or appended to the PDF. Encrypted files (with an empty user password) are decrypted.
+2. **Consistency checking** (validation): detecting syntax, compression and cross-reference (xref) errors, and telling **damage** (truncated file, data loss, line-ending conversion, corrupt compressed data) apart from the harmless irregularities of writer programs, with a calibrated score (2.4–2.5).
+3. **Text extraction** (`pdf2str.py`, 4.5): the text of the first page(s), e.g. for text-based spam filtering, built on the object access of the parser (4.4).
 
-## 2. Használat
+This parser is not a PDF viewer: it draws no fonts or images, and only the text extraction reads the page contents. What it cares about is the structure of the file and the active content hidden in it. The basic principle: *process whatever can be processed; errors are not raised as exceptions but counted*. So it runs to the end on faulty, truncated and damaged files as well, and tries to report a single, well-named error for one phenomenon (not a hundred for every row of a bad xref table).
 
-### 2.1 Könyvtárként
+## 2. Usage
+
+### 2.1 As a library
 
 ```python
 from pdfparse3 import parse_pdf
 content, errcnt, errors = parse_pdf(data, debug=False, validate=False)
 ```
 
-| Név | Típus | Jelentés |
+| Name | Type | Meaning |
 |---|---|---|
-| `data` | `bytes` | a teljes fájl tartalma |
-| `debug` | `bool` | részletes kiírás (tokenek, xref-tábla, DOM) |
-| `validate` | `bool` | csak ellenőrzés: a kinyert adat helyett `None` kerül a `content`-be, és lehetőség szerint csak az xref által mutatott objektumokat járja be |
-| `content` | `[(data, filename), ...]` | a kinyert tartalmak; `filename` a 2.3 szerinti név |
-| `errcnt` | `int` | a hibalista **pontszáma** (`score()`): a sérülést jelző, 10-es súlyú hibák összege, plusz a figyelmeztetések összege legfeljebb 9-ig. Jelentése: 0 = hibátlan, 1–9 = nem szabványos, de használható, ≥10 = sérült (2.4) |
-| `errors` | `[(súly, üzenet), ...]` | az egyes hibák |
+| `data` | `bytes` | the full content of the file |
+| `debug` | `bool` | verbose output (tokens, xref table, DOM) |
+| `validate` | `bool` | check only: `None` is stored in `content` instead of the extracted data, and where possible only the objects referenced by the xref are visited |
+| `content` | `[(data, filename), ...]` | the extracted content; `filename` is a name from 2.3 |
+| `errcnt` | `int` | the **score** of the error list (`score()`): the sum of the weight-10 errors that indicate damage, plus the sum of the warnings capped at 9. Meaning: 0 = clean, 1–9 = non-standard but usable, ≥10 = damaged (2.4) |
+| `errors` | `[(weight, message), ...]` | the individual errors |
 
-Ha a fájl nem PDF (nincs benne `%PDF-` vagy `%FDF-` fejléc): `(None, 99, [(99, "not pdf")])`.
+If the file is not a PDF (it has no `%PDF-` or `%FDF-` header): `(None, 99, [(99, "not pdf")])`.
 
-A sorvége-sérülés visszaalakítása (8. fejezet, `eol_repair`) a `parse()` elején, a fejléc megtalálása után történik: ha javítani kellett, az elemző a javított adattal dolgozik tovább (`self.d`), és a hibalista elejére egy 5-ös súlyú `TRANSFER` üzenet kerül; az `eol_fixed` attribútum `(irány, darab)` párként őrzi a tényt. Az eredeti byte-sort az elemző nem őrzi meg.
+Line-ending damage is reverted (chapter 8, `eol_repair`) at the beginning of `parse()`, after the header has been found: if a repair was needed, the parser continues with the repaired data (`self.d`), and a weight-5 `TRANSFER` message is put at the front of the error list; the `eol_fixed` attribute records the fact as a `(direction, count)` pair. The parser does not keep the original bytes.
 
-A szöveggel együtt: `pdf2str.parse_pdf_text(data)` → `(content, errcnt, errors, text)` (4.5). A feldolgozás után a `PDFParser` példányon az objektumok szerkezetként is elérhetők (`get_obj`, `deref`, 4.4).
+Together with the text: `pdf2str.parse_pdf_text(data)` → `(content, errcnt, errors, text)` (4.5). After parsing, the objects are also available as structures on the `PDFParser` instance (`get_obj`, `deref`, 4.4).
 
-### 2.2 Parancssorból
-
-```
-pdfparse3.py [-d] [-v] fájl|könyvtár ...
-```
-
-Könyvtár megadásakor annak minden bejegyzését feldolgozza (nem rekurzív). Kimenete fájlonként:
+### 2.2 From the command line
 
 ```
-=================== <fájl> =====================
-... diagnosztikai sorok (JSCR:, FILESTREAM., XREF:, STREAM:, ...) ...
-PDF: <talált /Page objektumok>/<gyökér /Pages /Count> pages, <obj-ek>+<objstm-beli obj-ek> objs
-CONTENT: <név> <méret> bytes
+pdfparse3.py [-d] [-v] file|directory ...
+```
+
+Given a directory, it processes every entry in it (not recursively). Output per file:
+
+```
+=================== <file> =====================
+... diagnostic lines (JSCR:, FILESTREAM., XREF:, STREAM:, ...) ...
+PDF: </Page objects found>/<root /Pages /Count> pages, <objects>+<objects in objstms> objs
+CONTENT: <name> <size> bytes
 ERRORS=<errcnt>
 ```
 
-A program a futása közben **sok mindent kiír a stdout-ra** (a `print` hívások), függetlenül a `debug` kapcsolótól. A hibának számító üzenetek ezen felül az `errors` listába is bekerülnek (`PDFParser.err`). Ami csak `print`, az megjegyzés/megfigyelés, nem hiba.
+While running, the program **prints a lot to stdout** (the `print` calls), regardless of the `debug` switch. Messages that count as errors are additionally added to the `errors` list (`PDFParser.err`). Whatever is only printed is a note or an observation, not an error.
 
-Szövegkinyerés parancssorból: `pdf2str.py fájl.pdf ...` (4.5); sok fájl párhuzamos vizsgálata naplóval: `pdfscan.py` (12. fejezet).
+Text extraction from the command line: `pdf2str.py file.pdf ...` (4.5); scanning many files in parallel with a log: `pdfscan.py` (chapter 12).
 
-### 2.3 A kinyert tartalmak nevei
+### 2.3 Names of the extracted content
 
-| Név | Tartalom |
+| Name | Content |
 |---|---|
-| `pdfstream.js` | JavaScript: `/JS` string vagy stream, illetve HTML `<script>` blokk |
-| `pdfstream.dat` vagy a csatolmány fájlneve | `/EmbeddedFile` stream kibontott adata (titkosított PDF-nél visszafejtve, ha üres felhasználói jelszóval lehet; különben nyersen) |
-| `pdfstream.html` | a `%PDF` fejléc előtti vagy a `%%EOF` utáni HTML |
-| `pdfstream.launch` | Launch action célja: a `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` értékek szóközzel összefűzve (beágyazott Filespec-nél az ismétlődő kulcs csak egyszer: `/F javascript:void(0)`) |
-| `pdfstream.urls` | az URI action-ök céljai (közvetlen string vagy hivatkozott string obj, objstm-ben is), soronként egy, ismétlés nélkül, egy tételben; a `javascript:` URI-k nélkül (azok a `pdfstream.uri.js`-ben) |
-| `pdfstream.uri.js` | a `javascript:` URI-k kódja (a séma utáni rész, a `%XX` kódolás visszafejtve). Nem PDF JavaScript (a megjelenítő az URI-t a böngészőnek adja át), de weboldalból nyomtatott PDF-ekben gyakori, és a JS-t kereső szűrőnek hasznos |
+| `pdfstream.js` | JavaScript: a `/JS` string or stream, or an HTML `<script>` block |
+| `pdfstream.dat` or the file name of the attachment | the decoded data of an `/EmbeddedFile` stream (decrypted for an encrypted PDF if that is possible with an empty user password; raw otherwise) |
+| `pdfstream.html` | HTML before the `%PDF` header or after `%%EOF` |
+| `pdfstream.launch` | the target of a Launch action: the `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` values joined with spaces (for a nested Filespec the repeated key appears only once: `/F javascript:void(0)`) |
+| `pdfstream.urls` | the targets of URI actions (a direct string or a referenced string object, also inside an objstm), one per line, without repetition, in a single item; without the `javascript:` URIs (those go to `pdfstream.uri.js`) |
+| `pdfstream.uri.js` | the code of `javascript:` URIs (the part after the scheme, with the `%XX` encoding decoded). Not PDF JavaScript (the viewer hands the URI to the browser), but common in PDFs printed from web pages, and useful for a filter looking for JS |
 
-### 2.4 Hibasúlyok és pontozás
+### 2.4 Error weights and scoring
 
-Két osztály van. A **sérülés** (`DAMAGE` = 10 súly) azt jelenti, hogy a fájl tartalma vagy szerkezete ténylegesen sérült, és a népszerű megjelenítők (Chrome/PDFium, Acrobat, Preview) jellemzően nem nyitják meg. A **figyelmeztetés** (1–5 súly) nem szabványos, de használható fájlt jelez (hibás író program, szemét a `%%EOF` után stb.). A pontszám (`score()`): a sérülések összege + a figyelmeztetések összege, ez utóbbi legfeljebb `WARN_MAX` = 9. Így 0 = hibátlan, 1–9 = nem szabványos, ≥10 = sérült; a küszöb a megjelenítőkkel való ellenőrzés alapján lett kalibrálva (2026-09-25).
+There are two classes. **Damage** (`DAMAGE` = weight 10) means that the content or the structure of the file is really damaged, and the popular viewers (Chrome/PDFium, Acrobat, Preview) typically do not open it. A **warning** (weight 1–5) indicates a non-standard but usable file (buggy writer program, junk after `%%EOF`, etc.). The score (`score()`) is the sum of the damages plus the sum of the warnings, the latter capped at `WARN_MAX` = 9. So 0 = clean, 1–9 = non-standard, ≥10 = damaged; the threshold was calibrated by checking with viewers (2026-09-25).
 
-| Súly | Mikor |
+| Weight | When |
 |---|---|
-| 1 | alapértelmezett figyelmeztetés: szintaktikai hiba, rossz stream-hossz, dekódolási hiba (ideértve az író program adler32-hibáját, l. 5.1), egyedi xref-hiba, `%%EOF` utáni régi PDF-maradék stb. |
-| 2 | tömegesen rossz xref-tábla (minden bejegyzés egy offsetre mutat, elszámozott tábla, rossz pozíciók); nincs `startxref`; érvénytelen vagy dekódolhatatlan bináris xref (a csonkolást a `TRUNCATED` jelzi külön) |
-| 5 | hiányzó `%%EOF`; `TRANSFER`, ha a tartalom nem sérült (visszaalakított sorvégek, csak szöveges fájl, vagy a streameket a konverzió nem érte el); `JUNK` a fejléc előtt, ha az offsetek a fejléchez relatívak, de a fejléc az első 1024 byte-on belül van (bármi áll előtte: HTML, BOM, szöveg, MIME, MacBinary, bináris; a megjelenítők megnyitják) |
-| 10 (`DAMAGE`) | `TRUNCATED`, `GAP`, `CORRUPT` (sérült tömörített adat), `ENCODED` (dekódolatlan quoted-printable), `TRANSFER` sérült stream-adattal, `JUNK` a fejléc előtt, ha az offsetek a fejléchez relatívak és a fejléc 1024 byte-on túl van (le nem bontott csomagolás: TNEF, RTFD, mbox; az Acrobat és a Chrome meg sem nyitja), felülírt fájl régi xref-fel a végén, kivétel az xref feldolgozásában, belső kivétel (`PDFparse-Exception`) |
-| 99 | nem PDF |
+| 1 | default warning: syntax error, wrong stream length, decoding error (including the adler32 bug of a writer program, see 5.1), a single xref error, leftover of an old PDF after `%%EOF`, etc. |
+| 2 | xref table wrong in bulk (every entry points to one offset, misnumbered table, wrong positions); no `startxref`; invalid or undecodable binary xref (truncation is reported separately by `TRUNCATED`) |
+| 5 | missing `%%EOF`; `TRANSFER` if the content is not damaged (line endings reverted, text-only file, or the conversion did not reach the streams); `JUNK` before the header if the offsets are relative to the header but the header is within the first 1024 bytes (whatever precedes it: HTML, BOM, text, MIME, MacBinary, binary; the viewers open it) |
+| 10 (`DAMAGE`) | `TRUNCATED`, `GAP`, `CORRUPT` (corrupt compressed data), `ENCODED` (undecoded quoted-printable), `TRANSFER` with damaged stream data, `JUNK` before the header if the offsets are relative to the header and the header is beyond 1024 bytes (an unpacked container: TNEF, RTFD, mbox; Acrobat and Chrome do not open it at all), overwritten file with an old xref at the end, exception in xref processing, internal exception (`PDFparse-Exception`) |
+| 99 | not a PDF |
 
-A `TRANSFER`, `GAP`, `TRUNCATED`, `CORRUPT`, `ENCODED` és a `JUNK`-magyarázatok a lista **elejére** kerülnek (`errors.insert(0, ...)`), mert ezek magyarázzák a többi hibát.
+The `TRANSFER`, `GAP`, `TRUNCATED`, `CORRUPT`, `ENCODED` and the explanatory `JUNK` messages are put at the **front** of the list (`errors.insert(0, ...)`), because they explain the other errors.
 
-### 2.5 A pontozás kalibrálása (tanulságok)
+### 2.5 Calibrating the score (lessons learned)
 
-A súlyok és a sérülés / figyelmeztetés határ nem elméleti: valós PDF-eken, megjelenítőkkel ellenőrizve alakultak ki. Az alapkérdés a validálásnál az, hogy **a fájl megsérült-e** (tárolás, másolás, átvitel közben), nem az, hogy az előállító program mennyire tartotta be a szabványt.
+The weights and the damage / warning boundary are not theoretical: they evolved on real PDFs, checked with viewers. The basic question of validation is whether **the file got damaged** (in storage, copying or transfer), not how closely the producing program followed the standard.
 
-Az ellenőrzés módja: egy kb. 5900 egyedi PDF-es helyi korpusz minden hibásnak jelzett fájlja (és kontrollként 300 hibátlan) hat motorral: **PDFKit** (macOS Preview), **PDFium** (a Chrome beépített nézője), **MuPDF**, **qpdf**, **pypdf**, **pdfminer**; a kétes eseteket (36 fájl és néhány kézzel módosított változat) **Acrobat Reader**-ben (macOS) kézzel. Mellette két szerver kb. 240 ezer, ill. 80 ezer egyedi PDF-jének naplója (`pdfscan.py`).
+How it was checked: every file flagged as faulty in a local corpus of about 5,900 unique PDFs (and 300 clean ones as a control) with six engines: **PDFKit** (macOS Preview), **PDFium** (the built-in viewer of Chrome), **MuPDF**, **qpdf**, **pypdf**, **pdfminer**; the doubtful cases (36 files and a few hand-modified variants) manually in **Acrobat Reader** (macOS). In addition, the logs of about 240,000 and 80,000 unique PDFs from two servers (`pdfscan.py`).
 
-| Eset | Mit mutattak a megjelenítők | Besorolás |
+| Case | What the viewers showed | Classification |
 |---|---|---|
-| Az író program hibái (rossz `/Length`, hibás xref-bejegyzések, hiányzó `%%EOF`, rossz szintaxis) | mind megnyitja; pl. egy szkenner minden képstreamjébe +215 byte-os `/Length`-et ír, több száz fájlban | figyelmeztetés, összesen legfeljebb 9 pont (a sok egyforma hiba se emelje sérüléssé) |
-| Csonka fájl (`TRUNCATED`) | nem nyílik meg, vagy hiányoznak oldalak; ha csak a záró xref / trailer hiányzik, minden oldal megjelenik | sérülés (a másolat akkor is csonka; az üzenet jelzi, ha a tartalom helyreállítható) |
-| Sérült tömörített adat a stream közepén (zlib `Error -3`, `CORRUPT`) | az Acrobat hibaüzenet nélkül üres oldalt mutat, vagy betűkészlet- / képhibát jelez | sérülés |
-| adler32-eltérés teljes deflate-adattal | ha csak a checksum alsó 16 bitje rossz (a felső, futó összeg stimmel), minden oldal jó: az író program hibája (egy program minden streamje ilyen); ha az egész checksum más, az Acrobat kép- vagy oldalhibát ad | alsó 16 bit: figyelmeztetés; különben `CORRUPT` |
-| Sorvége-sérülés (`TRANSFER`, l. 8.1) bináris fájlban, a stream-adat is megváltozott | képhiba („Insufficient data for an image”), üres kép | sérülés |
-| Ugyanez, de minden stream hossza stimmel és mind kibontható | hibátlan (a konverzió csak a szöveges szerkezetet érte); tisztán szöveges fájl visszaalakítva bájtra pontos | figyelmeztetés (5) |
-| Szemét a `%PDF` előtt, a fejléc az első 1024 byte-on belül (BOM, HTML, MIME-fejléc, szöveg, MacBinary) | mind megnyitja | figyelmeztetés (5) |
-| Ugyanez, a fejléc 1024 byte-on túl (le nem bontott TNEF, RTFD, mbox) | az Acrobat és a Chrome nem nyitja meg | sérülés |
-| Csonkolás nélkül felülírt fájl (egy teljes PDF után egy régebbi változat vége a saját xref-jével) | az Acrobat és a PDFKit nem nyitja meg (a végéről olvasva a rossz xref-et találják), a PDFium / MuPDF helyreállítja | sérülés |
-| HTML vagy régi adat maradéka a `%%EOF` után, saját xref nélkül | mind megnyitja | figyelmeztetés |
-| Dekódolatlan quoted-printable csatolmány (`ENCODED`) | egyik sem nyitja meg | sérülés |
+| Bugs of the writer program (wrong `/Length`, faulty xref entries, missing `%%EOF`, bad syntax) | all of them open it; e.g. a scanner writes a `/Length` that is 215 bytes too large into every image stream, in several hundred files | warning, at most 9 points in total (many identical errors should not add up to damage either) |
+| Truncated file (`TRUNCATED`) | does not open, or pages are missing; if only the final xref / trailer is missing, every page is shown | damage (the copy is truncated all the same; the message says if the content is recoverable) |
+| Corrupt compressed data in the middle of a stream (zlib `Error -3`, `CORRUPT`) | Acrobat shows an empty page without an error message, or reports a font / image error | damage |
+| adler32 mismatch with complete deflate data | if only the lower 16 bits of the checksum are wrong (the upper, running sum matches), every page is fine: a bug of the writer program (every stream of one program is like this); if the whole checksum differs, Acrobat gives an image or page error | lower 16 bits: warning; otherwise `CORRUPT` |
+| Line-ending damage (`TRANSFER`, see 8.1) in a binary file, the stream data changed as well | image error ("Insufficient data for an image"), empty image | damage |
+| The same, but every stream length matches and all of them decode | flawless (the conversion only touched the textual structure); a pure text file is byte-exact after reverting | warning (5) |
+| Junk before `%PDF`, the header within the first 1024 bytes (BOM, HTML, MIME header, text, MacBinary) | all of them open it | warning (5) |
+| The same, the header beyond 1024 bytes (unpacked TNEF, RTFD, mbox) | Acrobat and Chrome do not open it | damage |
+| File overwritten without truncation (after a complete PDF, the end of an older version with its own xref) | Acrobat and PDFKit do not open it (reading from the end they find the wrong xref), PDFium / MuPDF recover it | damage |
+| HTML or leftover old data after `%%EOF`, without its own xref | all of them open it | warning |
+| Undecoded quoted-printable attachment (`ENCODED`) | none of them opens it | damage |
 
-Érdekesség: a macOS-es Acrobat Reader a fejléc előtti HTML-ben bárhol álló `<!`-re (`<!--`, `<!DOCTYPE`) elutasította a fájlt (a `<!` nélkül megnyitotta, a `%%EOF` után vagy a PDF belsejében nem zavarta); minden más megjelenítő kezeli, ezért nem sérülés.
+A curiosity: Acrobat Reader on macOS rejected the file on a `<!` anywhere in the HTML before the header (`<!--`, `<!DOCTYPE`); without the `<!` it opened it, and after `%%EOF` or inside the PDF it did not mind. Every other viewer handles it, so this is not damage.
 
-A titkosított fájlok: a helyi korpusz 160 titkosított PDF-jéből 135 csak tulajdonosi jelszóval védett, ezeket az üres felhasználói jelszóval visszafejtjük; a visszafejtés a qpdf-fel mind a 135 fájlon egyezik (807 stream bájtra azonos).
+Encrypted files: of the 160 encrypted PDFs of the local corpus, 135 are protected by an owner password only; these are decrypted with the empty user password, and the decryption agrees with qpdf on all 135 files (807 streams byte-identical).
 
-A hatás: az egyik szerveren a régi összegző pontozással 1046 fájl számított sérültnek, a kalibrált pontozással kb. 380 (a naplóból becsülve); a különbség zöme az író programok hibája volt (minden megjelenítő megnyitotta).
+The effect: on one of the servers 1,046 files counted as damaged with the old additive scoring, and about 380 with the calibrated scoring (estimated from the log); most of the difference was writer program bugs (every viewer opened them).
 
-## 3. A feldolgozás menete (`PDFParser.parse`)
+## 3. Processing flow (`PDFParser.parse`)
 
 ```
-fejléc keresése (%PDF- / %FDF-, első 1024 byte, majd bárhol)
-  └─ a fejléc-sor és a bináris komment átugrása, binheader megjegyzése
-eol_repair – rögtön a fejléc után: ha a startxref nem xref-szekcióra mutat, és a fejléctől a %%EOF-ig tartó
-  rész szöveges, egynemű sorvégekkel, a sorvégek visszaalakítása; ha így már jó helyre mutat, innentől a
-  javított adat a self.d (a fejléc előtti szemét és a %%EOF utáni farok változatlan marad)
-startxref megkeresése a fájl végéről (rfind)
-  ├─ offset beolvasása, %%EOF ellenőrzése
-  ├─ a %%EOF utáni rész osztályozása: obj-ek (csonka), HTML, nulla-padding, szemét → pend levágása
-  ├─ a fejléc előtti szemét: ha az offsetek a fejléchez relatívak, base=hdr
-  └─ parse_xref: xref-szekciók (ASCII tábla / xref stream) a /Prev és /XRefStm láncon
-verify_xref       – minden xref-bejegyzés tényleg a "N G obj"-ra mutat-e (badxref)
-check_xref_zero   – "0 offsetű n" bejegyzések: létező objektumok-e
-check_truncated   – csonka fájl, ill. régi PDF-maradék a %%EOF után
-setup_crypt       – titkosított fájlnál a kulcs üres felhasználói jelszóval (6.1); ha megvan, a bejárás
-                    minden obj stringjét és streamjét visszafejti (decrypt_obj), különben a fájl "opaque"
-objektumok bejárása
-  ├─ validate módban, jó xref-fel: walk_xref (csak az xref által mutatott obj-ek, fájlbeli sorrendben)
-  └─ egyébként: scan_objs (lineáris végigolvasás, a rejtett obj-eket is megtalálja)
-       └─ process_obj → decrypt_obj → parse_stream (dekódolás, objstm bontás) +
-                        analyze_obj (JS, URI, Launch, Filespec, oldalak, katalógus)
-verify_xref_stm   – a bináris xref szerinti objstm-tagság ellenőrzése
-resolve_js        – "/JS 12 0 R" hivatkozások feloldása
-resolve_launch    – Launch /F hivatkozások feloldása
-resolve_urls      – URI action-ök: pdfstream.urls, a javascript: URI-k pdfstream.uri.js
-name_files        – a csatolmányok neve a Filespec /EF hivatkozásai szerint
-TRANSFER (eol)    – ha az eol_repair javított, az üzenet a hibalista elejére (5)
-check_transfer    – sorvége-konverzió (LF↔CRLF) felismerése
-check_gap         – hiányzó/beszúrt byte-ok egy stream belsejében (ha nincs TRANSFER)
-CORRUPT           – sérült tömörített adatú streamek, ha más sérülés-diagnózis nem magyarázza
-check_encoded     – dekódolatlan quoted-printable (ENCODED)
-check_overwritten – csonkolás nélkül felülírt fájl (régi xref a végén)
+find the header (%PDF- / %FDF-, in the first 1024 bytes, then anywhere)
+  └─ skip the header line and the binary comment, remember binheader
+eol_repair – right after the header: if startxref does not point to an xref section, and the part from the
+  header to %%EOF is text with uniform line endings, revert the line endings; if it then points to the right
+  place, the repaired data becomes self.d from here on (junk before the header and the tail after %%EOF are
+  left untouched)
+find startxref from the end of the file (rfind)
+  ├─ read the offset, check %%EOF
+  ├─ classify the part after %%EOF: objects (truncated), HTML, zero padding, junk → cut pend
+  ├─ junk before the header: if the offsets are relative to the header, base=hdr
+  └─ parse_xref: xref sections (ASCII table / xref stream) along the /Prev and /XRefStm chain
+verify_xref       – does every xref entry really point to its "N G obj" (badxref)
+check_xref_zero   – "n" entries with offset 0: do the objects exist
+check_truncated   – truncated file, or leftover of an old PDF after %%EOF
+setup_crypt       – for an encrypted file, the key with an empty user password (6.1); if found, the traversal
+                    decrypts the strings and the stream of every object (decrypt_obj), otherwise the file
+                    is "opaque"
+object traversal
+  ├─ in validate mode with a good xref: walk_xref (only the objects the xref points to, in file order)
+  └─ otherwise: scan_objs (linear read, finds hidden objects as well)
+       └─ process_obj → decrypt_obj → parse_stream (decoding, objstm unpacking) +
+                        analyze_obj (JS, URI, Launch, Filespec, pages, catalog)
+verify_xref_stm   – check objstm membership as stated by the binary xref
+resolve_js        – resolve "/JS 12 0 R" references
+resolve_launch    – resolve Launch /F references
+resolve_urls      – URI actions: pdfstream.urls, the javascript: URIs to pdfstream.uri.js
+name_files        – attachment names from the /EF references of the Filespecs
+TRANSFER (eol)    – if eol_repair repaired the file, the message goes to the front of the error list (5)
+check_transfer    – detect line-ending conversion (LF↔CRLF)
+check_gap         – bytes missing / inserted inside a stream (if there is no TRANSFER)
+CORRUPT           – streams with corrupt compressed data, if no other damage diagnosis explains them
+check_encoded     – undecoded quoted-printable (ENCODED)
+check_overwritten – file overwritten without truncation (old xref at the end)
 ```
 
-A `parse()` két nagy `try` blokkban fut: bármilyen váratlan kivétel `PDFparse-Exception` hibaként (súly 10, teljes traceback az üzenetben) jelenik meg, a program nem áll le. A visszatérés után a példány a `get_obj` / `deref` felülettel az objektumok szerkezetét is adja (4.4); erre épül a `pdf2str` (4.5).
+`parse()` runs in two large `try` blocks: any unexpected exception shows up as a `PDFparse-Exception` error (weight 10, the full traceback in the message), and the program does not stop. After it returns, the instance also provides the structure of the objects through the `get_obj` / `deref` interface (4.4); `pdf2str` (4.5) is built on this.
 
-## 4. Az alsó réteg: lexer és objektum-elemző
+## 4. The lower layer: lexer and object parser
 
-### 4.1 Token-olvasó: `parse_pdf_param(d, p, pend, err)`
+### 4.1 Token reader: `parse_pdf_param(d, p, pend, err)`
 
-Egy tokent olvas a `p` pozíciótól; visszaadja az új pozíciót és a tokent. A token típusa a Python-típusából derül ki:
+Reads one token from position `p`; returns the new position and the token. The kind of the token is told by its Python type:
 
-| Visszaadott érték | PDF-elem |
+| Returned value | PDF element |
 |---|---|
-| `int` | szám (max. 20 jegy; a hosszabb "számokat" nem alakítja át, `bytes` marad) |
-| `bytes` `/`-jellel kezdve | név (`/Type`); a `#xx` hex-escape feloldva (`/J#53` → `/JS`) |
-| `bytes` egyébként | kulcsszó: `obj`, `endobj`, `stream`, `endstream`, `R`, `null`, `true`, `false`, `xref`, `trailer`, `startxref`, `n`, `f`, illetve `%%EOF` |
-| `PDFString` | literál `(...)` vagy hex `<...>` string, feloldott escape-ekkel |
-| `'<'` / `'>'` (str) | `<<` és `>>` (a `>` egyedül is `'>'`) |
-| `'['` `']'` `'{'` `'}'` `')'` (str) | határolók |
-| `None` | vége az adatnak |
+| `int` | number (at most 20 digits; longer "numbers" are not converted and stay `bytes`) |
+| `bytes` starting with `/` | name (`/Type`); `#xx` hex escapes resolved (`/J#53` → `/JS`) |
+| other `bytes` | keyword: `obj`, `endobj`, `stream`, `endstream`, `R`, `null`, `true`, `false`, `xref`, `trailer`, `startxref`, `n`, `f`, and `%%EOF` |
+| `PDFString` | literal `(...)` or hex `<...>` string, with escapes resolved |
+| `'<'` / `'>'` (str) | `<<` and `>>` (a lone `>` is `'>'` too) |
+| `'['` `']'` `'{'` `'}'` `')'` (str) | delimiters |
+| `None` | end of data |
 
-Jellemző engedékenységek: `endobj` után nem kell whitespace; a lezáratlan `(` string a sor végén záródik (Oracle PDF driver hibája; a string végét a `_string_end` regex-szel, csak a `(` `)` `\` byte-okon lépve keresi, és a lezáratlan string zárójel-mélységeit megjegyzi, így a sok `(`-t tartalmazó bináris szemét sem négyzetes idejű); a `\ddd` oktális escape 1–3 jegyű; a `\r` és `\r\n` a stringen belül `\n`-re alakul; a hex-stringben a whitespace a két nibble között is megengedett, a páratlan utolsó nibble 0-val egészül ki; a kommentek eldobódnak, kivéve a `%%EOF`-ot, ami tokenként visszajön.
+Typical leniencies: no whitespace is needed after `endobj`; an unterminated `(` string is closed at the end of the line (a bug of the Oracle PDF driver; `_string_end` looks for the end of the string with a regex, stepping only on the `(` `)` `\` bytes, and remembers the parenthesis depths of an unterminated string, so even binary junk full of `(` is not quadratic in time); the `\ddd` octal escape has 1–3 digits; `\r` and `\r\n` inside a string become `\n`; in a hex string whitespace is allowed between the two nibbles as well, and an odd last nibble is padded with 0; comments are dropped, except `%%EOF`, which is returned as a token.
 
-### 4.2 Objektum-olvasó: `parse_pdf_obj(d, p, pend, stop, err, lenref)`
+### 4.2 Object reader: `parse_pdf_obj(d, p, pend, stop, err, lenref)`
 
-Tokeneket gyűjt egy listába (`objs`), amíg a `stop` (tipikusan `endobj`), `%%EOF` vagy a `startxref <szám>` páros el nem jön. Visszatérés: `(pozíció, objs, stream)`.
+Collects tokens into a list (`objs`) until `stop` (typically `endobj`), `%%EOF` or the `startxref <number>` pair arrives. Returns `(position, objs, stream)`.
 
-Fontos részletek:
+Important details:
 
-- **Újraszinkronizálás**: ha a token-listán belül újabb `N G obj` fejléc jön (az előző obj-ból hiányzik az `endobj`), az `N` előtt megáll, és onnan folytatható a következő olvasás.
-- **Hosszú `null`/`true`/`false` sorozatok** (pl. tagged PDF `/ParentTree`, százmillió byte is lehet) átugrása byte-összehasonlítással (`NULLCHUNKS`) és regex-szel, mert ezekben szintaktikai hiba nem lehet és elemzéshez nem kellenek.
-- **Stream-adat kijelölése** a `stream` kulcsszó után:
-  1. a `/Length` közvetlen értéke; ha `L` byte után (legfeljebb 8 whitespace-t átugorva) ott az `endstream`, a hossz jó, és a stream adataiban előforduló `endstream` szöveg sem zavar;
-  2. különben az első `endstream` szövegig tart a stream (`d.find`), és a `/Length` eltérését hibaként jelzi (`STREAM: invalid length ...`); 1–3 byte rövidebb `/Length` (a záró sorvége) nem hiba;
-  3. hivatkozott `/Length` (`12 0 R`) esetén a `lenref` visszahívás (`PDFParser.resolve_length`) először az xref szerinti helyen keresi a `N G obj <szám> endobj` objektumot (gyors, az obj-számot ellenőrzi), és csak ha ott nincs meg, az `obj_starts()` teljes-fájl térképéből (az utolsó előfordulást); a kapott hosszat az 1. pont szerint, csak `endstream`-mel megerősítve használja; ha nincs ilyen obj vagy a hossz nem stimmel, az `endstream` keresése dönt;
-  4. ha nincs `endstream`, de a `/Length` a fájlba fér, azt használja (hiba); egyébként hiba, és a stream-adatot tokenként olvassa tovább.
+- **Resynchronisation**: if another `N G obj` header appears inside the token list (the `endobj` of the previous object is missing), it stops before the `N`, and the next read can continue from there.
+- **Long `null`/`true`/`false` runs** (e.g. the `/ParentTree` of a tagged PDF, which may be a hundred million bytes) are skipped with byte comparison (`NULLCHUNKS`) and a regex, because they cannot contain a syntax error and are not needed for the analysis.
+- **Delimiting the stream data** after the `stream` keyword:
+  1. the direct value of `/Length`; if `endstream` follows after `L` bytes (skipping at most 8 whitespace bytes), the length is right, and an `endstream` text inside the stream data does no harm either;
+  2. otherwise the stream lasts until the first `endstream` text (`d.find`), and the `/Length` mismatch is reported as an error (`STREAM: invalid length ...`); a `/Length` that is 1–3 bytes short (the closing line ending) is not an error;
+  3. for a referenced `/Length` (`12 0 R`) the `lenref` callback (`PDFParser.resolve_length`) first looks for the `N G obj <number> endobj` object at the position given by the xref (fast, the object number is checked), and only if it is not there, in the whole-file map of `obj_starts()` (the last occurrence); the length obtained is used as in point 1, only when confirmed by `endstream`; if there is no such object or the length does not fit, the search for `endstream` decides;
+  4. if there is no `endstream` but `/Length` fits in the file, that is used (error); otherwise it is an error and the stream data is read on as tokens.
   
-  A `PDFStream` objektumba a nyers adat, a `/Filter` lista, a `/DecodeParms` és a pozíciók (`pos`, `endpos`, `declared`) kerülnek; ez utóbbiak a sorvége-sérülés felismeréséhez kellenek.
+  The `PDFStream` object gets the raw data, the `/Filter` list, the `/DecodeParms` and the positions (`pos`, `endpos`, `declared`); the latter are needed for detecting line-ending damage.
 
-### 4.3 Segédfüggvények a token-listán
+### 4.3 Helper functions on the token list
 
-- `objs_value(objs, name)`: az első `name` kulcs utáni érték listaként (tömb esetén annak elemei). Nem ismeri a beágyazás mélységét: az első előfordulást veszi.
-- `objs_dict(objs, i)`: az `objs[i]`-nél kezdődő `<< >>` **legfelső szintjének** kulcs–érték párjai. Beágyazott dict/tömb értéke `None`, a hivatkozás `('R', oid)`.
-- `top_dict(objs)`: az obj törzsének dict-je, ha az `N G obj <<` alakú.
-- `objs_decodeparms(objs)`: a `/DecodeParms` (vagy `/DP`) dict; tömb esetén a predictort tartalmazót, különben az elsőt.
+- `objs_value(objs, name)`: the value after the first `name` key, as a list (for an array, its elements). It does not know the nesting depth: it takes the first occurrence.
+- `objs_dict(objs, i)`: the key–value pairs of the **top level** of the `<< >>` starting at `objs[i]`. The value of a nested dict/array is `None`, a reference is `('R', oid)`.
+- `top_dict(objs)`: the dict of the object body, if it has the form `N G obj <<`.
+- `objs_decodeparms(objs)`: the `/DecodeParms` (or `/DP`) dict; for an array, the one containing the predictor, otherwise the first.
 
-### 4.4 Objektum-elérés a feldolgozás után és a content stream (a szövegkinyerő modulhoz)
+### 4.4 Object access after parsing, and content streams (for the text extraction module)
 
-A `parse()` lefutása után a `PDFParser` példányon keresztül az objektumok szerkezetként is elérhetők; ezt a ráépülő szövegbányászó modul használja, a meglévő elemzést nem érinti.
+After `parse()` has run, the objects are also available as structures through the `PDFParser` instance; the text mining module built on top uses this, and the existing analysis is not affected.
 
-- `objs_tree(objs, i)`: a tokenlista `i`. elemétől kezdődő érték **teljes** szerkezete, az `objs_dict`-tel ellentétben a beágyazott dict-ekkel és tömbökkel együtt: `dict` / `list` / `int` / valós szám `bytes`-ként (`b'14.4'`) / név (`b'/Name'`) / `PDFString` / hivatkozás `('R', oid)` / kulcsszó. Visszaadja a következő indexet is. A mélység 64-re korlátozott (rosszindulatú, nagyon mélyen beágyazott adat ellen). `num(v, default)`: int vagy a lexer által bytes-ként adott valós szám értéke.
-- `content_ops(data)`: egy content stream operátorai generátorként, `(operátor, [operandusok])` párokban, az operandusok `objs_tree` értékek (a `TJ` tömbje lista, a `BDC` dict-je dict, a stringek `PDFString`). Az inline képet (`BI ... ID <adat> EI`) egyben adja: `(b'BI', [kép dict, nyers adat])`; az adat hossza a `/L` (`/Length`) kulcs, szűretlen képnél ennek híján a kép méreteiből számolt érték (sor = szélesség × komponens × bit, byte-ra kerekítve), és ha utána `EI` áll, ott a kép vége (10.14); különben az első whitespace-ek közti `EI` jelöli. Az `ID` utáni CR LF egy sorvég, az adat utána kezdődik (10.19). A bináris adatot nem tokenizálja (egy benne levő `(` miatt a lexer a stream hátralevő részét stringnek venné). A lezáratlan `(` stringet a lexer a sor végén zárja. Legfeljebb egymillió operátor.
-- `get_obj(oid)`: egy objektum `(érték, PDFStream)` párja az objektumszám alapján: a fájlban levő (a `dom` szerinti utolsó) változat, vagy egy object stream tagja (`xref_stm`, illetve az `objstm` térkép alapján; `objstm_members` bontja ki és gyorsítótárazza). Titkosított fájlnál a stringek és a stream már visszafejtve. Nem létező obj: `(None, None)`; a körkörös hivatkozás ellen a gyorsítótár előbb `(None, None)`-t jegyez, és legfeljebb 64 olvasás ágyazódhat egymásba (10.18).
-- `deref(v)`: `('R', oid)` hivatkozás (lánc) feloldása, legfeljebb 32 lépésben; más érték változatlan.
-- `root`: a legfrissebb trailer `/Root` obj-száma; `catalog`: az utoljára látott `/Type /Catalog` obj (ha a trailer nem használható).
+- `objs_tree(objs, i)`: the **full** structure of the value starting at element `i` of the token list, unlike `objs_dict` including nested dicts and arrays: `dict` / `list` / `int` / real number as `bytes` (`b'14.4'`) / name (`b'/Name'`) / `PDFString` / reference `('R', oid)` / keyword. It also returns the next index. The depth is limited to 64 (against malicious, very deeply nested data). `num(v, default)`: the value of an int or of a real number given by the lexer as bytes.
+- `content_ops(data)`: the operators of a content stream as a generator, in `(operator, [operands])` pairs; the operands are `objs_tree` values (the array of `TJ` is a list, the dict of `BDC` is a dict, strings are `PDFString`). An inline image (`BI ... ID <data> EI`) is returned as one item: `(b'BI', [image dict, raw data])`; the length of the data is the `/L` (`/Length`) key, or for an unfiltered image without it the value computed from the image dimensions (row = width × components × bits, rounded up to bytes), and if `EI` follows, that is the end of the image (10.14); otherwise the first `EI` between whitespace marks it. The CR LF after `ID` is one line ending, the data starts after it (10.19). The binary data is not tokenised (a `(` in it would make the lexer take the rest of the stream as a string). An unterminated `(` string is closed by the lexer at the end of the line. At most one million operators.
+- `get_obj(oid)`: the `(value, PDFStream)` pair of an object by its object number: the version in the file (the last one according to `dom`), or a member of an object stream (by `xref_stm` or the `objstm` map; `objstm_members` unpacks and caches it). For an encrypted file the strings and the stream are already decrypted. Non-existent object: `(None, None)`; against circular references the cache first records `(None, None)`, and at most 64 reads may be nested (10.18).
+- `deref(v)`: resolves a `('R', oid)` reference (chain), in at most 32 steps; any other value is returned unchanged.
+- `root`: the object number of the `/Root` of the most recent trailer; `catalog`: the last `/Type /Catalog` object seen (if the trailer is not usable).
 
-Tipikus használat: `cat = pdf.deref(('R', pdf.root))`, `pages = pdf.deref(cat[b'/Pages'])`, `page = pdf.deref(pages[b'/Kids'][0])`, `top, st = pdf.get_obj(page[b'/Contents'][1])`, `ops = list(content_ops(st.decode()))`. Teszt: `samples_new/13a–13c`.
+Typical use: `cat = pdf.deref(('R', pdf.root))`, `pages = pdf.deref(cat[b'/Pages'])`, `page = pdf.deref(pages[b'/Kids'][0])`, `top, st = pdf.get_obj(page[b'/Contents'][1])`, `ops = list(content_ops(st.decode()))`. Test: `samples_new/13a–13c`.
 
-### 4.5 Szövegkinyerés: `pdf2str.py`
+### 4.5 Text extraction: `pdf2str.py`
 
-Külön modul (a két alapfelhasználáshoz – validálás, vírusszűrés – nem kell), az első oldal szövegét adja, rövid első oldalnál a következő oldalakéval kiegészítve (pl. szöveg alapú spamszűrőhöz), a 4.4-es objektum-eléréssel, külső függőség nélkül:
+A separate module (not needed for the two basic uses, validation and virus filtering) that returns the text of the first page, completed with that of the following pages if the first page is short (e.g. for a text-based spam filter), using the object access of 4.4, without external dependencies:
 
-- `first_page_text(pdf, maxops=MAXOPS, errors=None, minwords=100, maxpages=4)`: egy már lefuttatott (`parse()`) `PDFParser`-ből; `str`, vagy `None`, ha nincs kinyerhető szöveg. Ha az első oldalon `minwords`-nél kevesebb a szó (fedőlap: cím, logó, néhány szó), a következő oldalak szövege is hozzáfűződik (sortöréssel), amíg a `minwords` meg nincs, legfeljebb `maxpages` oldalig; `minwords=0`: csak az első oldal. A `maxops` közös keret az összes feldolgozott oldalra, de az első utáni oldalak legalább `MINOPSPAGE` (20 000) operátort kapnak akkor is, ha a keret elfogyott: egy vektorgrafikus fedőlap (a helyi korpuszon pl. egy 100 ezer operátoros Illustrator-borító, amelynek a szövege már az első 312 operátorban megvan) így nem viszi el a keretet a következő, szöveges oldal elől. A legrosszabb eset `maxops + (maxpages-1) * MINOPSPAGE` (100 000 + 3 · 20 000) operátor. A helyi korpuszon a sima közös kerethez képest ez sehol sem rosszabb, 7 fájlban több szöveget ad (egy termékadatlapon 1800 szóval); az oldalankénti 50 ezres korlát viszont összességében rosszabb volt (a rajzokon és a szöveget a grafika után hozó oldalakon többet veszít). A helyi korpuszon a fájlok kb. 11%-ánál rövid (30 szó alatti) az első oldal, de a 2–4. oldalon van érdemi szöveg; a csak képből álló (szkennelt) PDF-eken ez nem segít. Kivételt nem dob (szándékosan rontott PDF se állítsa le a hívót; a hibás oldal szövege kimarad, a többié megmarad); ha az `errors` lista, a kivétel tracebackje ebbe kerül (tömeges teszteléshez, l. `pdfscan.py`). `parse_pdf_text(d)`: `parse_pdf()` és a szöveg egy menetben: `(content, errcnt, errors, text)`. Parancssorból: `pdf2str.py fájl.pdf ...` kiírja az első oldal(ak) szövegét. Nem dob kivételt: hibás operandus (`[1 2] 12 Tf`, `<<...>> Do`) vagy hibás CMap-blokk esetén a szöveg hiányos vagy `None`, a hívó nem áll le (minták: `samples_new/14a–14c`).
-- Oldalak: Root → Pages → Kids bejárás sorrendben (`pages(pdf, maxn)`), az öröklött `/Resources`-szel, hurok- és mélységkorláttal. A `/Contents` stream(ek) a `content_ops`-szal; szövegoperátorok (`Tf`, `Tj`, `TJ`, `'`, `"`), a szöveg- és sormátrix (`Td`, `TD`, `T*`, `Tm`, `TL`, `Tc`, `Tw`, `Tz`) és a `cm`/`q`/`Q`: a sortörés a függőleges, a szóköz a vízszintes elmozdulásból (a karakterszélesség a font `/Widths`-éből, ill. a CID font `/W` / `/DW` értékéből), és a `TJ` nagy (−180 alatti) kerningjéből. Form XObject (`Do`) rekurzívan, mélység- és körkorláttal.
-- Csak a látható szöveg: az oldal `/CropBox`-án (a `/MediaBox`-szal metszve; ha nincs, a `/MediaBox`-on, az örökölt értékekkel együtt) kívül kezdődő szöveg kimarad, 2% tűréssel (`page_box()`). Példa: egy nagy, többnyelvű nyomdai ívből (használati útmutató) csak a `/MediaBox` átállításával „kivágott” egyoldalas PDF, amelynek a content streamjében a többi kb. 9 nyelv szövege is benne maradt (az oldalon 5,6 ezer, kívüle 49 ezer karakter); az oldalon kívülre rejtett szöveg spamtrükk is lehet. A helyi korpuszon (az első 3 oldal, 9809 szöveges oldal) a karakterek 1,3%-a esett kívül: ilyen kivágások, nyomdai PDF-ek vágójelei és CAD rajzok, látható szöveg nem. A láthatatlan (`3 Tr`) szöveg viszont marad: a korpuszon ez mindig a látható tartalom kereshető másolata volt (szkennelt kép OCR-rétege: 245 oldal; vektorgörbékké alakított betűk fölött: Lucidchart diagram, AutoCAD SHX felirat).
-- Fontok: `/ToUnicode` CMap (`bfchar`, `bfrange`, a codespace szerinti kódhossz); egybájtos fontnál WinAnsi / MacRoman / Standard kódolás `/Differences`-szel (a glifnevek → Unicode a Unicode-névből generálva, a magyar `ohungarumlaut` / `odblacute` alakokkal, `uniXXXX` / `uXXXX`); Unicode alapú előre definiált CMap (`/Uni…-UCS2-H`, `UTF16`). Beágyazott Type1 fontnál (`/FontFile`), ha nincs (érvényes) kódolásnév, ill. szimbolikus fontnál `/BaseEncoding` nélküli `/Differences` esetén az alap a font beépített kódolása (ISO 32000 9.6.6), a fontprogram tiszta szöveges részéből (`dup 252 /udieresis put`): pl. egy levélgenerátor `/Encoding /NULL`-lal (Standard szerint olvasva „?gyfØlszolgÆlat” lenne, a pdfminer is így adja), ill. a TeX-fontok saját ékezet- és ligatúra-pozíciói (`Sz?amla` → `Számla`); a helyi korpuszon 118 fájl változott, a pypdf-hez mérve 53 javult, 1 romlott (egy szimbolikus font jelölőnégyzet-glifjei kimaradnak). A nem szabványos `/UNICxxxx` glifnevek is (Unicode kód). A `/ToUnicode` nélküli Identity-H fontnál, ha a kódok Unicode-nak látszanak (van köztük szóköz, szinte mind nyomtatható), a kód maga a karakter; különben az ismeretlen kódú karakterek kimaradnak.
-- Minőségkapu nincs: az ismeretlen karakterek kimaradnak, a kitöltő sorok (`.......`) és a whitespace összevonva; hogy értelmes szöveg-e, azt a felhasználó (a tartalomszűrő tokenizálása) dönti el. A szöveg a content stream sorrendjében jön (többhasábos oldalt nem rendez át).
-- Korlátok: `MAXOPS` (100 000 operátor a hívásra, az oldalak közös kerete, `MINOPSPAGE` l. fent; pypy-vel kb. 1,5 M, CPythonnal kb. 0,2 M operátor/s, így a legrosszabb eset CPythonnal is kb. 0,5 s). A helyi korpuszon egy teleírt szöveges oldal többnyire 1–20 ezer operátor (a 3000 karakternél hosszabb oldalak mediánja 1,3 ezer, p90-e 10 ezer), a cellánként vagy szövegdarabonként külön blokkba tett szöveg (Word-táblázatos adatlap) 50 ezerig; a 100 ezer fölötti oldalak (1,5%) szinte mind műszaki rajzok (AutoCAD, ArchiCAD, Visio), amelyek feliratai a szövegszűréshez nem kellenek, `MAXTEXT` (100 000 karakter), `MAXDEPTH` (8 egymásba ágyazott form). Képként beszkennelt oldal (OCR kellene) és saját kódolású beágyazott font nélkülözhetetlen leképezés nélkül: nincs szöveg.
-- Ellenőrzés (helyi korpusz, 5804 PDF, első oldal): a pdfminer-rel (`extract_text(maxpages=1)`) összevetve a fájlok 73,7%-ánál a pdfminer szavainak legalább 90%-a megvan, 4,4%-ánál csak a szóhatárok térnek el, az átlagos szóegyezés mindkét irányban 0,96. Sebesség (egy szálon, egyszerre egy mérés, fájlonként egy menet; 1000 véletlen, 1–3 oldalas, 10 MB alatti fájl, összesen 338 MB, medián 120 KB; mindhárom az összes, legfeljebb 3 oldalt dolgozza fel: pdf2str `first_page_text(minwords=10**9, maxpages=3)` a teljes `parse()`-szal és az alapértelmezett 100 000-es `MAXOPS`-szal, pdfminer.six 20251107 `extract_text(maxpages=3)`, pypdf 6.20.1 az első 3 oldal `extract_text()`-je). Méretsávonként átlag / max, ms-ban (zárójelben a fájlok száma):
+- `first_page_text(pdf, maxops=MAXOPS, errors=None, minwords=100, maxpages=4)`: from a `PDFParser` that has already been run (`parse()`); `str`, or `None` if there is no extractable text. If the first page has fewer than `minwords` words (cover page: title, logo, a few words), the text of the following pages is appended too (with a line break) until `minwords` is reached, up to `maxpages` pages; `minwords=0`: the first page only. `maxops` is a shared budget for all processed pages, but the pages after the first get at least `MINOPSPAGE` (20,000) operators even if the budget has run out: a vector-graphics cover page (in the local corpus e.g. an Illustrator cover of 100,000 operators whose text is already there in the first 312 operators) thus does not take the budget away from the next, textual page. The worst case is `maxops + (maxpages-1) * MINOPSPAGE` (100,000 + 3 · 20,000) operators. On the local corpus this is nowhere worse than a plain shared budget and gives more text in 7 files (1,800 more words on a product data sheet); a per-page limit of 50,000, on the other hand, was worse overall (it loses more on drawings and on pages that bring the text after the graphics). In the local corpus the first page is short (under 30 words) for about 11% of the files, while pages 2–4 have real text; this does not help on PDFs consisting of images only (scans). It raises no exception (a deliberately broken PDF must not stop the caller either; the text of the faulty page is left out, that of the others is kept); if `errors` is a list, the traceback of the exception is appended to it (for bulk testing, see `pdfscan.py`). `parse_pdf_text(d)`: `parse_pdf()` and the text in one pass: `(content, errcnt, errors, text)`. From the command line: `pdf2str.py file.pdf ...` prints the text of the first page(s). It raises no exception: for a bad operand (`[1 2] 12 Tf`, `<<...>> Do`) or a bad CMap block the text is incomplete or `None`, and the caller does not stop (samples: `samples_new/14a–14c`).
+- Pages: Root → Pages → Kids traversal in order (`pages(pdf, maxn)`), with inherited `/Resources`, with loop and depth limits. The `/Contents` stream(s) with `content_ops`; text operators (`Tf`, `Tj`, `TJ`, `'`, `"`), the text and line matrices (`Td`, `TD`, `T*`, `Tm`, `TL`, `Tc`, `Tw`, `Tz`) and `cm`/`q`/`Q`: a line break comes from vertical movement, a space from horizontal movement (the character width from the `/Widths` of the font, or the `/W` / `/DW` of a CID font), and from the large (below −180) kerning of `TJ`. Form XObjects (`Do`) recursively, with depth and cycle limits.
+- Visible text only: text starting outside the `/CropBox` of the page (intersected with the `/MediaBox`; if absent, the `/MediaBox`, including inherited values) is left out, with a 2% tolerance (`page_box()`). Example: a one-page PDF "cut out" of a large multilingual printing sheet (user manual) merely by changing the `/MediaBox`, whose content stream still holds the text of the other 9 or so languages (5,600 characters on the page, 49,000 outside it); text hidden outside the page can also be a spam trick. In the local corpus (the first 3 pages, 9,809 pages with text) 1.3% of the characters fell outside: such cut-outs, the crop marks of print PDFs and CAD drawings, but no visible text. Invisible (`3 Tr`) text, however, is kept: in the corpus it was always a searchable copy of the visible content (OCR layer of a scanned image: 245 pages; above letters converted to vector curves: Lucidchart diagram, AutoCAD SHX lettering).
+- Fonts: `/ToUnicode` CMap (`bfchar`, `bfrange`, code length from the codespace); for single-byte fonts the WinAnsi / MacRoman / Standard encodings with `/Differences` (glyph names → Unicode generated from the Unicode names, with the Hungarian `ohungarumlaut` / `odblacute` forms, `uniXXXX` / `uXXXX`); Unicode-based predefined CMaps (`/Uni…-UCS2-H`, `UTF16`). For an embedded Type1 font (`/FontFile`), if there is no (valid) encoding name, or for a symbolic font with `/Differences` without `/BaseEncoding`, the base is the built-in encoding of the font (ISO 32000 9.6.6), read from the cleartext part of the font program (`dup 252 /udieresis put`): e.g. a letter generator with `/Encoding /NULL` (read as Standard it would be "?gyfØlszolgÆlat" for the Hungarian "ügyfélszolgálat", and pdfminer returns it like that too), or the own accent and ligature positions of TeX fonts (`Sz?amla` → `Számla`); in the local corpus 118 files changed, compared to pypdf 53 improved and 1 got worse (the checkbox glyphs of a symbolic font are left out). The non-standard `/UNICxxxx` glyph names as well (Unicode code). For an Identity-H font without `/ToUnicode`, if the codes look like Unicode (there is a space among them, almost all are printable), the code itself is the character; otherwise characters with unknown codes are left out.
+- No quality gate: unknown characters are left out, filler lines (`.......`) and whitespace are collapsed; whether the text is meaningful is decided by the user (the tokenisation of the content filter). The text comes in content stream order (a multi-column page is not rearranged).
+- Limits: `MAXOPS` (100,000 operators per call, the shared budget of the pages, `MINOPSPAGE` see above; about 1.5 M operators/s with pypy and about 0.2 M with CPython, so the worst case is about 0.5 s even with CPython). In the local corpus a fully written text page is mostly 1–20 thousand operators (for pages longer than 3,000 characters the median is 1.3 thousand and the p90 is 10 thousand), text put into a separate block per cell or per fragment (a Word-table data sheet) up to 50 thousand; pages above 100 thousand (1.5%) are almost all technical drawings (AutoCAD, ArchiCAD, Visio), whose labels are not needed for text filtering, `MAXTEXT` (100,000 characters), `MAXDEPTH` (8 nested forms). A page scanned as an image (it would need OCR) and an embedded font with its own encoding and no usable mapping: no text.
+- Verification (local corpus, 5,804 PDFs, first page): compared with pdfminer (`extract_text(maxpages=1)`), for 73.7% of the files at least 90% of the pdfminer words are present, for 4.4% only the word boundaries differ, and the average word agreement is 0.96 in both directions. Speed (single thread, one measurement at a time, one pass per file; 1,000 random files of 1–3 pages and under 10 MB, 338 MB in total, median 120 KB; all three process all pages, at most 3: pdf2str `first_page_text(minwords=10**9, maxpages=3)` including the full `parse()` and with the default `MAXOPS` of 100,000, pdfminer.six 20251107 `extract_text(maxpages=3)`, pypdf 6.20.1 `extract_text()` of the first 3 pages). Average / max per size band, in ms (the number of files in parentheses):
 
-  | futás | < 100 KB (459) | 100–300 KB (255) | 300 KB–1 MB (213) | 1–3 MB (60) | 3–10 MB (13) | összesen | hiba |
+  | run | < 100 KB (459) | 100–300 KB (255) | 300 KB–1 MB (213) | 1–3 MB (60) | 3–10 MB (13) | total | errors |
   |---|---|---|---|---|---|---|---|
-  | pdf2str, pypy | 5,9 / 78 | 10,0 / 81 | 18,9 / 151 | 26,7 / 130 | 74 / 184 | 11,9 s | 0 |
-  | pdfminer, pypy | 16,1 / 544 | 75,9 / 11 712 | 134 / 7 998 | 476 / 15 539 | 884 / 9 770 | 95,3 s | 0 |
-  | pypdf, pypy | 7,4 / 222 | 11,0 / 108 | 24,2 / 656 | 55,4 / 573 | 220 / 1 469 | 17,6 s | 5 |
-  | pdf2str, CPython 3.9 | 26,8 / 574 | 53,9 / 552 | 121 / 1 199 | 159 / 882 | 427 / 1 995 | 67,0 s | 0 |
-  | pdfminer, CPython 3.9 | 58,9 / 1 169 | 157 / 12 252 | 432 / 13 851 | 1 523 / 32 909 | 4 823 / 39 959 | 313,1 s | 0 |
-  | pypdf, CPython 3.9 | 23,8 / 576 | 41,6 / 414 | 119 / 2 138 | 381 / 4 445 | 1 540 / 11 204 | 89,8 s | 2 |
-  | pdf2str, CPython 3.14 | 19,6 / 421 | 40,5 / 382 | 89,0 / 835 | 119 / 637 | 300 / 972 | 49,3 s | 0 |
-  | pdfminer, CPython 3.14 | 33,8 / 714 | 98,4 / 8 846 | 255 / 9 301 | 924 / 21 961 | 2 733 / 23 496 | 186,0 s | 0 |
-  | pypdf, CPython 3.14 | 17,4 / 466 | 29,9 / 292 | 87,4 / 1 543 | 284 / 3 277 | 1 189 / 8 320 | 66,7 s | 5 |
+  | pdf2str, pypy | 5.9 / 78 | 10.0 / 81 | 18.9 / 151 | 26.7 / 130 | 74 / 184 | 11.9 s | 0 |
+  | pdfminer, pypy | 16.1 / 544 | 75.9 / 11,712 | 134 / 7,998 | 476 / 15,539 | 884 / 9,770 | 95.3 s | 0 |
+  | pypdf, pypy | 7.4 / 222 | 11.0 / 108 | 24.2 / 656 | 55.4 / 573 | 220 / 1,469 | 17.6 s | 5 |
+  | pdf2str, CPython 3.9 | 26.8 / 574 | 53.9 / 552 | 121 / 1,199 | 159 / 882 | 427 / 1,995 | 67.0 s | 0 |
+  | pdfminer, CPython 3.9 | 58.9 / 1,169 | 157 / 12,252 | 432 / 13,851 | 1,523 / 32,909 | 4,823 / 39,959 | 313.1 s | 0 |
+  | pypdf, CPython 3.9 | 23.8 / 576 | 41.6 / 414 | 119 / 2,138 | 381 / 4,445 | 1,540 / 11,204 | 89.8 s | 2 |
+  | pdf2str, CPython 3.14 | 19.6 / 421 | 40.5 / 382 | 89.0 / 835 | 119 / 637 | 300 / 972 | 49.3 s | 0 |
+  | pdfminer, CPython 3.14 | 33.8 / 714 | 98.4 / 8,846 | 255 / 9,301 | 924 / 21,961 | 2,733 / 23,496 | 186.0 s | 0 |
+  | pypdf, CPython 3.14 | 17.4 / 466 | 29.9 / 292 | 87.4 / 1,543 | 284 / 3,277 | 1,189 / 8,320 | 66.7 s | 5 |
 
-  A pdf2str minden értelmezővel és méretsávban a leggyorsabb, és a legrosszabb esete is a legkisebb: a `MAXOPS` keret miatt a szövegkinyerés nem futhat el, a CPythonos 1–2 s-os maximumok nagy része a nagy fájlok teljes `parse()`-a (zlib, titkosítás). Az idő a fájlmérettel arányosan nő, egy méretsávon belül kis szórással: a méretkorlát egyben megbízható időkorlát. A pdfminer ideje inkább a tartalomtól (az oldalak szövegelemeinek számától, az elrendezés-elemzéstől) függ, mint a mérettől: már 100–300 KB-os fájlon is 9–12 s; összidőben pypy alatt kb. 8-szor, CPython alatt kb. 3,8–4,7-szer lassabb. A pypdf kis fájlokon közel van a pdf2str-hez (az is csak a szükséges oldalakat olvassa be), a nagyobbakon 3–4-szer lassabb, és a maximumai is magasabbak. A pypdf hibái: 2 fájl `PdfReadError`, és pypy / CPython 3.14 alatt 3 AES-titkosított fájl `DependencyError` (a `cryptography` csomag hiányzott; a CPython 3.9 alatt volt). A pypy a pdf2str-t 4–5-szörösen gyorsítja, a pdfminert és a pypdf-et kevésbé; a CPython 3.14 kb. 25–40%-kal gyorsabb a 3.9-nél.
-- Szintetikus minták: `samples/text_*.pdf` (a várt szöveg a `samples/test_samples.py` `TEXT` táblájában); a `samples_new/run_tests.py` a `13a–13c` és `14a–14c` mintákon ellenőrzi a `pdf2str`-t, ha a modul importálható.
+  pdf2str is the fastest with every interpreter and in every size band, and its worst case is the smallest as well: because of the `MAXOPS` budget the text extraction cannot run away, and most of the 1–2 s maxima under CPython are the full `parse()` of large files (zlib, encryption). The time grows in proportion to the file size, with little spread within a size band: a size limit is a reliable time limit at the same time. The time of pdfminer depends on the content (the number of text elements on the pages, the layout analysis) rather than on the size: already 9–12 s on a 100–300 KB file; in total time it is about 8 times slower under pypy and about 3.8–4.7 times slower under CPython. pypdf is close to pdf2str on small files (it too reads only the pages it needs), 3–4 times slower on the larger ones, and its maxima are higher as well. The errors of pypdf: `PdfReadError` on 2 files, and under pypy / CPython 3.14 `DependencyError` on 3 AES-encrypted files (the `cryptography` package was missing; it was present under CPython 3.9). pypy speeds pdf2str up 4–5 times, pdfminer and pypdf less; CPython 3.14 is about 25–40% faster than 3.9.
+- Synthetic samples: `samples/text_*.pdf` (the expected text is in the `TEXT` table of `samples/test_samples.py`); `samples_new/run_tests.py` checks `pdf2str` on the `13a–13c` and `14a–14c` samples if the module can be imported.
 
-## 5. Stream-dekóderek
+## 5. Stream decoders
 
-A `PDFStream.decode(predictor=False)` a `/Filter` lista sorrendjében alkalmazza a szűrőket. Nem dob kivételt: az **első** hiba a `stream.error`-ba, a megjegyzések a `stream.note`-ba kerülnek, és a részlegesen dekódolt adatot adja vissza. A képformátumoknál (`/DCTDecode`, `/JPXDecode`, `/JBIG2Decode`, `/CCITTFaxDecode`) megáll, a `/Crypt`-et átugorja (a visszafejtést a `decrypt_obj` már elvégezte, 6. fejezet), ismeretlen szűrőt kiír. Az inline-image rövidítéseket (`/Fl`, `/AHx`, `/A85`, `/LZW`, `/RL`) is elfogadja.
+`PDFStream.decode(predictor=False)` applies the filters in the order of the `/Filter` list. It raises no exception: the **first** error goes to `stream.error`, the notes to `stream.note`, and it returns the partially decoded data. It stops at image formats (`/DCTDecode`, `/JPXDecode`, `/JBIG2Decode`, `/CCITTFaxDecode`), skips `/Crypt` (the decryption has already been done by `decrypt_obj`, chapter 6), and prints unknown filters. The inline-image abbreviations (`/Fl`, `/AHx`, `/A85`, `/LZW`, `/RL`) are accepted as well.
 
-| Szűrő | Függvény | Viselkedés |
+| Filter | Function | Behaviour |
 |---|---|---|
-| `/FlateDecode` | `inflate` | Lásd alább. |
-| `/LZWDecode` | `LZWDecode` | pypdf-ből átvett; a `/DecodeParms /EarlyChange` (0/1) paramétert kezeli. Érvénytelen kód hiba (a részeredményt adja vissza). A hiányzó EOD (záró) kód **megjegyzés**, ha a stream vége a `/Length` alapján biztos (`PDFStream.exact`: a `/Length` után ott az `endstream`), mert akkor az író pont ennyit írt ki (mint a Flate-nél a hiányzó adler32); ha az `endstream` keresése döntött, **hiba**, mert csonkolásra is utalhat. Az EOD utáni maradékot is megjegyzi. |
-| `/ASCII85Decode` | `ASCII85Decode` | Megengedő: 32 bites túlcsordulás levágva, `y` (btoa) elfogadva, érvénytelen karakterek átugorva; mindez megjegyzés, nem hiba. |
-| `/ASCIIHexDecode` | `ASCIIHexDecode` | Érvénytelen karakter és hiányzó `>` hiba, de dekódol tovább. |
-| `/RunLengthDecode` | `RunLengthDecode` | Egyszerű, hibát nem jelez. |
-| predictor | `unpredict` | PNG (10–15) és TIFF (2, csak 8 bit) predictor visszaalakítása. Csak `predictor=True` esetén fut: xref stream, objstm, csatolmány. |
+| `/FlateDecode` | `inflate` | See below. |
+| `/LZWDecode` | `LZWDecode` | Taken from pypdf; handles the `/DecodeParms /EarlyChange` (0/1) parameter. An invalid code is an error (the partial result is returned). A missing EOD (end) code is a **note** if the end of the stream is certain from `/Length` (`PDFStream.exact`: `endstream` follows after `/Length`), because then the writer wrote out exactly this much (like the missing adler32 of Flate); if the search for `endstream` decided, it is an **error**, because it may also indicate truncation. Leftover data after the EOD is noted too. |
+| `/ASCII85Decode` | `ASCII85Decode` | Lenient: 32-bit overflow truncated, `y` (btoa) accepted, invalid characters skipped; all of this is a note, not an error. |
+| `/ASCIIHexDecode` | `ASCIIHexDecode` | An invalid character and a missing `>` are errors, but decoding continues. |
+| `/RunLengthDecode` | `RunLengthDecode` | Simple, reports no errors. |
+| predictor | `unpredict` | Reverses the PNG (10–15) and TIFF (2, 8 bit only) predictors. Runs only with `predictor=True`: xref stream, objstm, attachment. |
 
-### 5.1 A Flate-kibontás logikája (`inflate`)
+### 5.1 The Flate decompression logic (`inflate`)
 
-A cél: úgy viselkedni, mint a PDF-olvasók, de a **valódi adatsérülést** hibának jelezni.
+The goal: to behave like the PDF readers do, but to report **real data corruption** as an error.
 
-1. Üres (csak whitespace) stream → üres adat, nem hiba.
-2. Normál zlib-kibontás 4 KB-os darabokban (hiba esetén a hibáig kibontott rész megmarad). Ha végigért, kész.
-3. Ha nem: nyers deflate (32 K ablak) a zlib-fejléc nélkül, és az Adler-32 ellenőrzőösszeg **kézi** ellenőrzése:
-   - hiányzó/csonka checksum → megjegyzés (valid fájlokban is előfordul, az olvasók nem ellenőrzik);
-   - checksum-eltérés → **hiba** (adatsérülés gyanúja, a deflate-nek nincs más ellenőrzése); a `CORRUPT` diagnózis ebből számol. Kivétel: ha az adler32 felső 16 bitje (a futó összeg) stimmel, és csak az alsó fele rossz, az az író program checksum-hibája, az adat jó (Acrobat-tal ellenőrizve, pl. BCL easyPDF): 1-es súlyú figyelmeztetés, nem sérülés;
-   - túl kicsi ablakméret a fejlécben (`invalid distance too far back`), de 32 K-val jó → megjegyzés;
-   - zlib-fejléc nélküli nyers deflate → megjegyzés;
-   - `00 00 FF FF` a végén (sync flush, nem lezárt folyam) → megjegyzés.
-4. Ha semmi nem jön össze: menti, ami menthető (256 byte-os darabolással), és hibát ad (`ZLIB: <zlib hiba> (decoded N bytes)` vagy `ZLIB: truncated stream?`).
+1. Empty (whitespace only) stream → empty data, not an error.
+2. Normal zlib decompression in 4 KB chunks (on an error the part decompressed up to the error is kept). If it reaches the end, done.
+3. If not: raw deflate (32 K window) without the zlib header, and a **manual** check of the Adler-32 checksum:
+   - missing / truncated checksum → note (it occurs in valid files too, the readers do not check it);
+   - checksum mismatch → **error** (suspected data corruption, deflate has no other check); the `CORRUPT` diagnosis counts these. Exception: if the upper 16 bits of the adler32 (the running sum) match and only the lower half is wrong, that is a checksum bug of the writer program and the data is fine (checked with Acrobat, e.g. BCL easyPDF): a weight-1 warning, not damage;
+   - window size too small in the header (`invalid distance too far back`), but fine with 32 K → note;
+   - raw deflate without a zlib header → note;
+   - `00 00 FF FF` at the end (sync flush, the stream was not closed) → note.
+4. If nothing works: it salvages what it can (in 256-byte chunks) and reports an error (`ZLIB: <zlib error> (decoded N bytes)` or `ZLIB: truncated stream?`).
 
-## 6. Az xref kezelése
+## 6. Handling the xref
 
-### 6.1 Szekciók (`parse_xref`)
+### 6.1 Sections (`parse_xref`)
 
-A `startxref` offsetjétől indulva egy `todo` listán követi a `/Prev` és `/XRefStm` láncot (a már látott offseteket kihagyja, így a hurkok nem végtelenek). Két formátum:
+Starting from the `startxref` offset, it follows the `/Prev` and `/XRefStm` chain on a `todo` list (offsets already seen are skipped, so loops are not infinite). Two formats:
 
-- **ASCII tábla** (`parse_xref_table`): `xref` + alszekció-fejlécek + `offset gen n|f` sorok + `trailer <<...>>`. Az `n` bejegyzések `xref[oid] = (offset+base, gen)`; a `setdefault` miatt a legfrissebb szekció győz. A `0 offsetű n` bejegyzések külön halmazba (`xref_zero`) kerülnek. Javítja azt a gyakori hibát, amikor az első szabad bejegyzés 1-es sorszámmal indul 0 helyett.
-- **Xref stream** (`parse_xref_stream`): `/W [a b c]`, `/Index`, `/Size` alapján olvassa a bináris sorokat. 1-es típus → `xref`, 2-es típus → `xref_stm[oid] = (objstm oid, index)`, 1-es típus 0 offsettel → `xref_zero`. A dekódolási hiba itt 2-es súlyú figyelmeztetés, és ha zlib-adathiba, a `CORRUPT` számlálójába is beszámít.
+- **ASCII table** (`parse_xref_table`): `xref` + subsection headers + `offset gen n|f` lines + `trailer <<...>>`. The `n` entries give `xref[oid] = (offset+base, gen)`; because of `setdefault` the most recent section wins. `n` entries with offset 0 go to a separate set (`xref_zero`). It fixes the common bug where the first free entry starts with number 1 instead of 0.
+- **Xref stream** (`parse_xref_stream`): reads the binary rows according to `/W [a b c]`, `/Index`, `/Size`. Type 1 → `xref`, type 2 → `xref_stm[oid] = (objstm oid, index)`, type 1 with offset 0 → `xref_zero`. A decoding error here is a weight-2 warning, and if it is a zlib data error, it also counts towards `CORRUPT`.
 
-A trailerből a `/Encrypt` objektum számát és az `/ID` első elemét is kiolvassa (`self.encrypt`, `self.fileid`). A bejárás előtt a `setup_crypt` kiszámolja a Standard security handler kulcsát **üres felhasználói jelszóval**, és ellenőrzi (ISO 32000-2 7.6.4.3): RC4 40–128 bit (R2–R4), AES-128 (V4, AESV2), AES-256 (V5, R5/R6 AESV3, a 2.B hash-sel). A titkosított PDF-ek többsége csak tulajdonosi jelszóval (jogosultság-korlátozással) titkosított, ezeket bármelyik néző jelszó nélkül megnyitja. Ha a kulcs jó (`self.crypt`), a `decrypt_obj` minden (nem objstm-beli) obj stringjeit és streamjét a feldolgozás előtt visszafejti (objektumonkénti kulccsal), és a fájl ugyanúgy elemződik, mint egy titkosítatlan (JS, URI, csatolmány a nevével, objstm, sérülés-ellenőrzés). Nem fejti vissza a szabvány szerint titkosítatlan részeket: az xref streamet, a titkosítási szótárt, az aláírás `/Contents`-ét, és `/EncryptMetadata false` mellett a metaadat streamet. Kiírás: `CRYPT: V4 R4 AES 128 bit, empty user password: decrypting`. V4-nél a kulcshossz a crypt filter `/Length`-e (byte-ban, egyes íróknál bitben), AESV2-nél mindig 16 byte, mert a felső szintű `/Length` elmaradhat, és annak 40 bites alapértelmezése hamis „jelszó kell” eredményt adna; a hiányzó `/StmF` `/StrF` a szabvány szerint `/Identity`, azaz nincs titkosítva. Minden crypt filter (`/CF`) a saját `/CFM`-je szerint működik: `/V2` RC4, `/AESV2` és `/AESV3` AES, `/None` (vagy hiányzó `/CFM`) nincs titkosítva (10.15). Ha egy streamnek saját `/Crypt` filtere van, a `/DecodeParms` `/Name`-jében megnevezett crypt filterrel fejtjük vissza (`crypt_filter`; `/Identity`, név nélkül vagy ismeretlen névvel változatlan marad), a `/StmF`-től függetlenül (10.16). Ha felhasználói jelszó kell (vagy közvetlen `/Encrypt` szótár, hiányzó `/ID`, ismeretlen handler), a fájl titkosított marad (`opaque()`): a streamek dekódolását és az objstm-ek bontását kihagyja, a csatolmányt nyersen adja ki. Az RC4 és az AES (táblázatos, FIPS-197) külső függőség nélkül, a modulban van; az AES pypy-vel kb. 25 MB/s, CPythonnal kb. 1 MB/s. Ha a `cryptography` csomag importálható, az AES-CBC-t (visszafejtés, és az R6 hash-hez a titkosítás is) az végzi (`_fast_aes_cbc`, lusta import az első használatkor): hardveres AES-sel több GB/s, egy 8 MB-os AES-128 / AES-256 csatolmányos PDF teljes `parse_pdf`-je CPythonnal 6,1 / 8,6 s helyett 0,03 / 0,02 s. Az eredmény bájtra azonos (a csonka utolsó blokk itt is elmarad), és bármilyen hibánál (pl. szokatlan kulcshossz) a saját implementáció fut, így a hibák is ugyanazok. A `_fast_aes=False` kikapcsolja (a `test_unit.py` mindkét utat teszteli, és véletlen vektorokon összeveti őket). Az RC4 marad a saját (CPythonnal kb. 5 MB/s). Egyik eset sem hiba.
+From the trailer it also reads the number of the `/Encrypt` object and the first element of `/ID` (`self.encrypt`, `self.fileid`). Before the traversal, `setup_crypt` computes the key of the Standard security handler with an **empty user password** and verifies it (ISO 32000-2 7.6.4.3): RC4 40–128 bit (R2–R4), AES-128 (V4, AESV2), AES-256 (V5, R5/R6 AESV3, with the 2.B hash). Most encrypted PDFs are encrypted with an owner password only (permission restrictions), and any viewer opens these without a password. If the key is right (`self.crypt`), `decrypt_obj` decrypts the strings and the stream of every object (not those inside an objstm) before processing (with a per-object key), and the file is analysed exactly like an unencrypted one (JS, URI, attachment with its name, objstm, damage checks). The parts that are unencrypted by the standard are not decrypted: the xref stream, the encryption dictionary, the `/Contents` of a signature, and with `/EncryptMetadata false` the metadata stream. Output: `CRYPT: V4 R4 AES 128 bit, empty user password: decrypting`. For V4 the key length is the `/Length` of the crypt filter (in bytes, in bits with some writers), and always 16 bytes for AESV2, because the top-level `/Length` may be missing and its 40-bit default would give a false "password needed" result; a missing `/StmF` `/StrF` is `/Identity` by the standard, i.e. not encrypted. Every crypt filter (`/CF`) works according to its own `/CFM`: `/V2` is RC4, `/AESV2` and `/AESV3` are AES, `/None` (or a missing `/CFM`) is not encrypted (10.15). If a stream has its own `/Crypt` filter, it is decrypted with the crypt filter named in the `/Name` of `/DecodeParms` (`crypt_filter`; with `/Identity`, no name or an unknown name it is left unchanged), independently of `/StmF` (10.16). If a user password is needed (or with a direct `/Encrypt` dictionary, a missing `/ID`, an unknown handler), the file stays encrypted (`opaque()`): stream decoding and objstm unpacking are skipped, and the attachment is returned raw. RC4 and AES (table based, FIPS-197) are in the module, without external dependencies; AES runs at about 25 MB/s with pypy and about 1 MB/s with CPython. If the `cryptography` package can be imported, AES-CBC (decryption, and encryption too for the R6 hash) is done by it (`_fast_aes_cbc`, lazy import at first use): several GB/s with hardware AES, and the full `parse_pdf` of a PDF with an 8 MB AES-128 / AES-256 attachment takes 0.03 / 0.02 s under CPython instead of 6.1 / 8.6 s. The result is byte-identical (a truncated last block is dropped here too), and on any error (e.g. an unusual key length) the built-in implementation runs, so the errors are the same as well. `_fast_aes=False` turns it off (`test_unit.py` tests both paths and compares them on random vectors). RC4 stays the built-in one (about 5 MB/s with CPython). None of these cases is an error.
 
-Ha a `startxref` rossz helyre mutat, visszafelé keresi az utolsó `xref` kulcsszót (`rfind_xref`; a `startxref` belsejében levő találat nem számít), két helyen: a `parse()`-ban az érvénytelen offsetnél, és a `parse_xref`-ben, ha az első szekció nem xref.
+If `startxref` points to the wrong place, it searches backwards for the last `xref` keyword (`rfind_xref`; a match inside `startxref` does not count), in two places: in `parse()` at an invalid offset, and in `parse_xref` if the first section is not an xref.
 
-### 6.2 Ellenőrzés (`verify_xref` és `report_badxref`)
+### 6.2 Verification (`verify_xref` and `report_badxref`)
 
-Minden bejegyzésre megnézi, hogy az offseten (max. 4 whitespace-t megengedve) tényleg `N G obj` áll-e a **megegyező** obj-számmal és generációval. A rossz bejegyzések a `badxref` halmazba kerülnek, és **összesítve** kapnak hibát, jelleg szerint: minden bejegyzés egy offsetre mutat (hamis tábla), más objektumokra mutat (elszámozott tábla), az objektum elé mutat (max. K byte-tal), egyéb.
+For every entry it checks whether there really is an `N G obj` at the offset (allowing at most 4 whitespace bytes) with the **matching** object number and generation. The bad entries go to the `badxref` set and get an error **in summary**, by their nature: every entry points to one offset (bogus table), they point to other objects (misnumbered table), they point before the object (by at most K bytes), other.
 
-`check_xref_zero`: a 0 offsetű `n` bejegyzés nem hiba, ha az obj nem is létezik (macOS Quartz így jelöli a használaton kívüli számokat), de hiba, ha az obj létezik a fájlban.
+`check_xref_zero`: an `n` entry with offset 0 is not an error if the object does not exist at all (macOS Quartz marks unused numbers this way), but it is an error if the object exists in the file.
 
-`verify_xref_stm`: a 2-es típusú bejegyzések objstm-jei léteznek-e, és tényleg benne van-e az obj.
+`verify_xref_stm`: whether the objstms of the type-2 entries exist, and whether the object is really in them.
 
-### 6.3 Bejárás: `walk_xref` vs. `scan_objs`
+### 6.3 Traversal: `walk_xref` vs. `scan_objs`
 
-- `walk_xref`: csak validate módban, ha az xref legfeljebb felerészben rossz és a fájl nem csonka. A rossz offsetű obj-eket az `obj_starts()` gyorsítótárból keresi meg (az utolsó előfordulást); a térképet csak akkor építi fel, ha van rossz bejegyzés. Az `endobj` nélküli obj-eket egy összesített hibával jelzi.
-- `scan_objs`: lineáris végigolvasás a fejléctől. Az első obj előtti szemetet átugorja (első 1 KB-on belül), az obj-ok közti szemétnél az `N G obj`-ra szinkronizál (hiba). A `%%EOF` utáni régi PDF-maradékban (`leftover`) a hibákat nem számolja (`quiet`), de a tartalmat kinyeri.
+- `walk_xref`: only in validate mode, if at most half of the xref is bad and the file is not truncated. Objects with a bad offset are looked up in the `obj_starts()` cache (the last occurrence); the map is built only if there is a bad entry. Objects without `endobj` are reported with one summary error.
+- `scan_objs`: a linear read from the header. It skips junk before the first object (within the first 1 KB), and at junk between objects it resynchronises to `N G obj` (error). In the leftover of an old PDF after `%%EOF` (`leftover`) the errors are not counted (`quiet`), but the content is extracted.
 
-`process_obj` tölti a `dom[oid] = (kezdet, vég)` térképet (a későbbi előfordulás felülírja, mint az incremental update-nél), titkosított fájlnál visszafejti az obj-t (`decrypt_obj`), majd `parse_stream` és `analyze_obj`.
+`process_obj` fills the `dom[oid] = (start, end)` map (a later occurrence overwrites, as with an incremental update), decrypts the object in an encrypted file (`decrypt_obj`), then calls `parse_stream` and `analyze_obj`.
 
-## 7. Tartalom-elemzés
+## 7. Content analysis
 
 ### 7.1 `parse_stream`
 
-Minden streamet kibont (a tömörítési hibák miatt), kivéve a vissza nem fejthető titkosított fájlokat és az xref streameket (azokat a `parse_xref` már ellenőrizte). A dekódolási hiba `STREAM: decoding error in obj #N` hiba, a megjegyzés csak kiírás. `/EmbeddedFile` → `content` (először `pdfstream.dat` néven; a stream obj-száma a `filestreams` térképbe kerül, a végleges nevet a `name_files` adja a feldolgozás végén); `/ObjStm` → `parse_objstm`. Előtte `check_stream_length` a sorvége-statisztikához.
+It decodes every stream (for the sake of compression errors), except in encrypted files that cannot be decrypted and except xref streams (those have already been checked by `parse_xref`). A decoding error is a `STREAM: decoding error in obj #N` error, a note is only printed. `/EmbeddedFile` → `content` (first under the name `pdfstream.dat`; the object number of the stream goes to the `filestreams` map, and the final name is given by `name_files` at the end of processing); `/ObjStm` → `parse_objstm`. Before that, `check_stream_length` for the line-ending statistics.
 
-### 7.2 Objektum-streamek (`parse_objstm`)
+### 7.2 Object streams (`parse_objstm`)
 
-A `/First` byte-os fejlécből (`oid offset` párok) kiolvassa a belső obj-eket, és mindegyiket `analyze_obj`-nak adja (egy obj vége a rákövetkező, offset szerint nagyobb obj kezdete, nem a fejléc sorrendje: 10.10). Hibás fejléc esetén az egészet egyben elemzi. A belső obj-ek a `strobjs` és `fsobjs` térképekbe kerülhetnek, a `dom`-ba nem.
+It reads the inner objects from the header of `/First` bytes (`oid offset` pairs) and passes each one to `analyze_obj` (the end of an object is the start of the next object by offset, not by header order: 10.10). With a faulty header the whole stream is analysed as one. The inner objects may get into the `strobjs` and `fsobjs` maps, but not into `dom`.
 
 ### 7.3 `analyze_obj`
 
-Egy obj token-listáján:
+On the token list of one object:
 
-- **string-obj**: ha az obj törzse egy string, `strobjs[oid]` (a `/JS 12 0 R` és Launch feloldáshoz); `http`/`script` tartalmút kiír;
-- **`/URI`**: a célt (string) gyűjti (`urls`), a hivatkozott string obj-t (`/URI 30 0 R`) a végén oldja fel (`resolve_urls`); ebből lesz a `pdfstream.urls` és a `javascript:` URI-kból a `pdfstream.uri.js`;
-- **Filespec** (`/Type /Filespec` vagy `/UF`): a neveit `fsobjs`-be teszi, és az `/EF << /F 3 0 R /UF 3 0 R >>` által hivatkozott stream obj-számaihoz rendeli a fájlnevet (`efnames`; a későbbi Filespec győz). Ha az `/EF` maga is hivatkozás (`/EF 39 0 R`, külön objektumban álló `<< /F 47 0 R >>` dict), a nevet `efrefs`-be teszi, az ilyen, csak `/F` `/UF` `/DOS` `/Mac` `/Unix` kulcsú dict-eket pedig `efdicts`-be. A feldolgozás végén a `name_files` először az `efrefs`→`efdicts` láncot oldja fel, majd ezzel nevezi el a `/EmbeddedFile` tartalmakat; a Filespec nélküli stream `pdfstream.dat` marad;
-- **`/JS`**: minden előfordulás; string → azonnal `pdfstream.js`, hivatkozás → `jsrefs`, a végén `resolve_js` oldja fel (string-obj vagy stream);
-- **`/S /Launch`**: az egész action dict-et bejárja, a `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` értékeket összefűzi; a hivatkozott `/F`-et a végén `resolve_launch` oldja fel (Filespec nevei, string-obj, vagy az obj összes stringje);
-- **oldalak**: `/Type /Page` számlálás, `/Type /Pages /Count` maximuma; `/Type /Catalog` → `catalog` (a 4.4 szerinti eléréshez, ha a trailer `/Root`-ja nem használható).
+- **string object**: if the body of the object is a string, `strobjs[oid]` (for resolving `/JS 12 0 R` and Launch); those containing `http`/`script` are printed;
+- **`/URI`**: collects the target (string) (`urls`), and resolves a referenced string object (`/URI 30 0 R`) at the end (`resolve_urls`); this produces `pdfstream.urls`, and `pdfstream.uri.js` from the `javascript:` URIs;
+- **Filespec** (`/Type /Filespec` or `/UF`): puts its names into `fsobjs`, and assigns the file name to the stream object numbers referenced by `/EF << /F 3 0 R /UF 3 0 R >>` (`efnames`; a later Filespec wins). If `/EF` itself is a reference (`/EF 39 0 R`, a `<< /F 47 0 R >>` dict in a separate object), the name goes to `efrefs`, and such dicts with only `/F` `/UF` `/DOS` `/Mac` `/Unix` keys go to `efdicts`. At the end of processing `name_files` first resolves the `efrefs`→`efdicts` chain and then names the `/EmbeddedFile` contents with it; a stream without a Filespec stays `pdfstream.dat`;
+- **`/JS`**: every occurrence; a string → `pdfstream.js` immediately, a reference → `jsrefs`, resolved at the end by `resolve_js` (string object or stream);
+- **`/S /Launch`**: walks the whole action dict and joins the `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` values; a referenced `/F` is resolved at the end by `resolve_launch` (the names of the Filespec, a string object, or all strings of the object);
+- **pages**: counts `/Type /Page`, takes the maximum of `/Type /Pages /Count`; `/Type /Catalog` → `catalog` (for the access described in 4.4, if the `/Root` of the trailer is not usable).
 
-A HTML-t (`add_html`) egészében és a `<script>` blokkjait külön JS-ként is kiadja.
+HTML (`add_html`) is returned as a whole, and its `<script>` blocks separately as JS as well.
 
-## 8. Sérülés-felismerő heurisztikák
+## 8. Damage detection heuristics
 
-Ezek egy-egy jól ismert, egyetlen okra visszavezethető sérülésmintát ismernek fel, és a sok kis hiba helyett **egy** magyarázó, 10-es súlyú hibát adnak a lista elejére.
+Each of these recognises a well-known damage pattern that can be traced back to a single cause, and instead of many small errors puts **one** explanatory, weight-10 error at the front of the list.
 
-| Üzenet | Függvény | Mit ismer fel |
+| Message | Function | What it recognises |
 |---|---|---|
-| `TRUNCATED: ...` | `check_truncated` | Félbeszakadt letöltés/másolás: nullákkal kitöltött vége, vagy PDF-szerkezet az utolsó `%%EOF` után (pl. linearizált fájlból csak az első oldal szekciója teljes). Ha viszont az EOF előtti dokumentum teljes (jó xref) és az EOF utáni maradék nem obj-határon kezdődik, az régi/másik fájl maradéka: `JUNK ... leftover` (súly 1). A `startxref N`-nel végződő, csak `%%EOF`-hiányos fájl nem csonka. Ha az utolsó `endobj` után már csak a csonka xref-tábla áll, az üzenet jelzi, hogy minden obj megvan, a tartalom helyreállítható. |
-| `CORRUPT: N streams with corrupt compressed data` | `parse_stream`, `parse()` | Sérült tömörített adat: zlib-hiba a stream közepén vagy adler32-eltérés (nem az író checksum-hibája). Csak akkor, ha más sérülés-diagnózis nem magyarázza. |
-| `ENCODED: quoted-printable encoded file` | `check_encoded` | Dekódolatlan e-mail csatolmány: a sorok nagy része `=` soft line breakkel végződik, és sok `=XX` escape van. |
-| `JUNK: ... older / other version's data after the %%EOF ... (overwritten without truncation)` | `check_overwritten` | Egy teljes PDF után egy régebbi/hosszabb változat vége áll a saját xref-jével és `%%EOF`-jával: a fájlt csonkolás nélkül írták felül. A fájl végéről olvasó megjelenítők a rossz xref-et találják. Sérülés (10). |
-| `TRANSFER: LF -> CRLF / CRLF -> LF ...` | `check_transfer`, `check_xref_shift` (a sorvégeket a `counts_upto` egy menetben számolja), `check_stream_length`, `find_last_xref` | Szöveges módú átvitel (base64 nélküli e-mail, ASCII FTP): a streamek hossza pont a bennük levő sorvégek számával tér el a `/Length`-től, a `startxref` és az xref-bejegyzések monoton növekvő mértékben csúsznak. Több egybehangzó jel kell, az ellentmondó jelek elnyomják. Súlya 10, kivéve ha a tartalom nem sérült: csak szöveges fájl (a sorvégek csak whitespace-t érintenek), vagy minden stream hossza stimmel és mind hibátlanul kibontható → 5. |
-| `TRANSFER: ... text only file, N line endings reverted (parsed the repaired data)` | `eol_repair` (a `parse()` elején, a fejléc után) | **Visszaalakítás**, ha egyértelmű: a `startxref` nem xref-szekcióra mutat (sem a fejléchez relatívan, sem abszolút), a `%PDF` fejléctől az utolsó `startxref` soráig (és a közvetlenül utána álló `%%EOF`-ig, ha van) tartó részben nincs bináris byte (32 alatt csak TAB, LF, CR), és a sorvégek egyneműek (csak LF → LF→CRLF-fel próbál, azaz CRLF→LF sérülés; mind CRLF → CRLF→LF-fel, azaz LF→CRLF sérülés). A fejléc előtti szemetet és a `%%EOF` utáni farkat (nulla-padding, HTML, más fájl maradéka) nem vizsgálja és nem is bántja, így egy CRLF-es levelezőfejléc vagy egy bináris farok nem zavar. Csak akkor fogadja el, ha a visszaalakított adatban a `startxref` xref-szekcióra mutat; ilyenkor az elemzés a javított adattal folytatódik, a hamis xref- és stream-hibák nem is keletkeznek, csak ez az (5-ös súlyú) üzenet marad. Kevert sorvégeknél vagy bináris adatnál nem kísérletezik, mert a 0D 0A eredetileg is lehetett az adatban; ott a `check_transfer` jelez. |
-| `GAP: N bytes missing/inserted inside the stream at offset ...` | `check_gap` | Minden rossz xref-bejegyzés **ugyanannyival** csúszik, és egy korábbi stream hossza pont ennyivel tér el: sérült másolás egy stream belsejében. |
-| `JUNK: N bytes before the %PDF header (...)` | `junk_kind` | UTF-8 BOM, TNEF (Outlook `winmail.dat`; a PDF hosszát az attribútum-fejlécből veszi, a konténer többi része nem számít szemétnek), RTFD, ZIP, OLE2, RTF, MacBinary, HTML, MIME-fejlécek, szöveg vagy bináris a fejléc előtt. Ha az offsetek a fejléchez relatívak, `base` beállítása; súlya 5, ha a fejléc az első 1024 byte-on belül van, különben 10. *Érdekesség:* egy macOS-es Acrobat Reader a fejléc előtti HTML-ben bárhol álló `<!`-re (`<!--`, `<!DOCTYPE`) 1024 byte-on belül is elutasította a fájlt (a `<!` nélkül megnyitotta; a `%%EOF` után vagy a PDF belsejében nem zavarta). Minden más megjelenítő és parser kezeli, ezért nem sérülés; más Acrobat-verziókkal és operációs rendszereken még ellenőrizni kell. |
-| `JUNK: N bytes after %%EOF (HTML)` | `parse` | HTML a PDF után (poliglott fájl); tartalomként is kiadja. |
+| `TRUNCATED: ...` | `check_truncated` | Interrupted download / copy: the end is filled with zeros, or there is PDF structure after the last `%%EOF` (e.g. only the first-page section of a linearised file is complete). If, however, the document before the EOF is complete (good xref) and the leftover after the EOF does not start on an object boundary, it is the leftover of an old / other file: `JUNK ... leftover` (weight 1). A file ending in `startxref N` that only lacks `%%EOF` is not truncated. If only the truncated xref table follows the last `endobj`, the message says that every object is there and the content is recoverable. |
+| `CORRUPT: N streams with corrupt compressed data` | `parse_stream`, `parse()` | Corrupt compressed data: a zlib error in the middle of a stream or an adler32 mismatch (not the checksum bug of the writer). Only if no other damage diagnosis explains it. |
+| `ENCODED: quoted-printable encoded file` | `check_encoded` | Undecoded e-mail attachment: most lines end in an `=` soft line break, and there are many `=XX` escapes. |
+| `JUNK: ... older / other version's data after the %%EOF ... (overwritten without truncation)` | `check_overwritten` | After a complete PDF, the end of an older / longer version follows with its own xref and `%%EOF`: the file was overwritten without truncation. Viewers reading from the end of the file find the wrong xref. Damage (10). |
+| `TRANSFER: LF -> CRLF / CRLF -> LF ...` | `check_transfer`, `check_xref_shift` (the line endings are counted in one pass by `counts_upto`), `check_stream_length`, `find_last_xref` | Text-mode transfer (e-mail without base64, ASCII FTP): the stream lengths differ from `/Length` by exactly the number of line endings in them, and `startxref` and the xref entries drift by a monotonically growing amount. Several concordant signals are needed, and contradicting signals suppress it. Its weight is 10, unless the content is not damaged: a text-only file (line endings only affect whitespace), or every stream length matches and all of them decode without error → 5. |
+| `TRANSFER: ... text only file, N line endings reverted (parsed the repaired data)` | `eol_repair` (at the beginning of `parse()`, after the header) | **Reverting**, if it is unambiguous: `startxref` does not point to an xref section (neither relative to the header nor absolutely), there is no binary byte (below 32 only TAB, LF, CR) in the part from the `%PDF` header to the line of the last `startxref` (and to the `%%EOF` right after it, if there is one), and the line endings are uniform (LF only → it tries LF→CRLF, i.e. CRLF→LF damage; all CRLF → it tries CRLF→LF, i.e. LF→CRLF damage). Junk before the header and the tail after `%%EOF` (zero padding, HTML, leftover of another file) are neither examined nor touched, so a mail header with CRLF or a binary tail does not interfere. It is accepted only if `startxref` points to an xref section in the reverted data; in that case the analysis continues with the repaired data, the false xref and stream errors do not even arise, and only this (weight-5) message remains. With mixed line endings or binary data it does not experiment, because the 0D 0A may have been in the data originally; there `check_transfer` reports. |
+| `GAP: N bytes missing/inserted inside the stream at offset ...` | `check_gap` | Every bad xref entry is off by the **same amount**, and the length of an earlier stream differs by exactly that much: a damaged copy inside a stream. |
+| `JUNK: N bytes before the %PDF header (...)` | `junk_kind` | UTF-8 BOM, TNEF (Outlook `winmail.dat`; the length of the PDF is taken from the attribute header, the rest of the container does not count as junk), RTFD, ZIP, OLE2, RTF, MacBinary, HTML, MIME headers, text or binary before the header. If the offsets are relative to the header, `base` is set; the weight is 5 if the header is within the first 1024 bytes, otherwise 10. *A curiosity:* an Acrobat Reader on macOS rejected the file on a `<!` anywhere in the HTML before the header (`<!--`, `<!DOCTYPE`), even within 1024 bytes (without the `<!` it opened it; after `%%EOF` or inside the PDF it did not mind). Every other viewer and parser handles it, so it is not damage; it still needs checking with other Acrobat versions and operating systems. |
+| `JUNK: N bytes after %%EOF (HTML)` | `parse` | HTML after the PDF (polyglot file); it is returned as content as well. |
 
-### 8.1 A sorvége-sérülés (`TRANSFER`) eredete
+### 8.1 Where line-ending damage (`TRANSFER`) comes from
 
-A `CRLF -> LF` sérülés tipikus forrása **nem a tárolás, hanem egy e-mail csatolmány hibás dekódolása**. Egyes programok (pl. számlázó rendszerek) a PDF-et quoted-printable kódolással küldik base64 helyett. A QP-ben a „kemény” sortörés a kanonikus CRLF-et jelenti, a bináris adat magányos CR / LF byte-jai pedig `=0D` / `=0A` alakban szerepelnek, így a PDF bájtra pontosan visszaállítható. Az a dekóder viszont, amely a kemény sortörést a helyi sorvégre (LF) alakítja, a PDF-ből kiveszi azokat a CR-eket, amelyek CRLF-ként a sorok végén álltak. Ilyen:
+The typical source of `CRLF -> LF` damage is **not storage but the faulty decoding of an e-mail attachment**. Some programs (e.g. invoicing systems) send the PDF with quoted-printable encoding instead of base64. In QP a "hard" line break means the canonical CRLF, and the lone CR / LF bytes of the binary data appear as `=0D` / `=0A`, so the PDF can be restored byte for byte. A decoder that converts the hard line break to the local line ending (LF), however, removes from the PDF the CRs that stood at the ends of lines as CRLF. Such decoders:
 
-- a **Thunderbird** a csatolmány mentésekor (macOS-en és Linuxon; a fejlesztők álláspontja szerint ez RFC-szerű viselkedés, a Mozilla 630571-es hibajegye „WORKSFORME” lezárással),
-- a Python **`email`** csomagja (`get_payload(decode=True)`), ha a levél LF-re normalizált mbox-ból jön.
+- **Thunderbird** when saving the attachment (on macOS and Linux; according to the developers this is RFC-conformant behaviour, Mozilla bug 630571 was closed as "WORKSFORME"),
+- the Python **`email`** package (`get_payload(decode=True)`), if the message comes from an mbox normalised to LF.
 
-A javítás a dekódoló oldalon van: QP-kódolt bináris (pl. `application/pdf`) csatolmánynál a kemény sortörés CRLF, azaz CR nélküli levélnél a dekódolás előtt a magányos LF-ekből CRLF lesz:
+The fix is on the decoding side: for a QP-encoded binary attachment (e.g. `application/pdf`) the hard line break is CRLF, i.e. for a message without CRs the lone LFs become CRLF before decoding:
 
 ```python
 if b'\r' not in body: body=body.replace(b'\n',b'\r\n')
 data=binascii.a2b_qp(body)
 ```
 
-A már sérült PDF-ből a visszaalakítás csak akkor biztos, ha a fájl tisztán szöveges (az `eol_repair` ezt teszi); bináris fájlnál, ill. vegyes eredeti sorvégeknél nem, ott az eredeti levélből kell újra kibontani. Az egyik e-mailes szerveren a mellékletek között 217 ilyen `CRLF -> LF` sérült PDF volt; a `TRANSFER`-esek kb. felénél a konverzió a stream-adatot nem érte el (figyelmeztetés), a többinél a képek / tömörített adat is sérült.
+From an already damaged PDF the revert is certain only if the file is pure text (this is what `eol_repair` does); for a binary file, or with mixed original line endings, it is not, and the PDF has to be extracted again from the original message. On one of the e-mail servers there were 217 PDFs with such `CRLF -> LF` damage among the attachments; for about half of the `TRANSFER` cases the conversion did not reach the stream data (warning), for the rest the images / compressed data were damaged as well.
 
-A fordított irány (`LF -> CRLF`) szöveges módú átvitel nyoma (ASCII módú FTP, egyes levelezőátjárók); tisztán szöveges fájlnál (pl. ASCII85-kódolt streamekkel) az `eol_repair` bájtra pontosan visszaalakítja.
+The opposite direction (`LF -> CRLF`) is the trace of a text-mode transfer (ASCII-mode FTP, some mail gateways); for a pure text file (e.g. with ASCII85-encoded streams) `eol_repair` reverts it byte for byte.
 
-## 9. Ismert tervezési korlátok
+## 9. Known design limitations
 
-- A hivatkozott `/Length` feloldása a fájlban levő `N G obj <szám> endobj` alakú objektumra épül; ha a hossz-objektum egy object streamben van, nem találja meg, és az `endstream` keresése dönt (mint régen).
-- Titkosított PDF-et csak üres felhasználói jelszóval fejt vissza (a felhasználói jelszavast nem); a `/Encrypt` csak a trailerből derül ki, a `scan_objs` közben talált `trailer`-ből nem; közvetlen (nem hivatkozott) `/Encrypt` szótárt és a `/Crypt` szűrős streameket nem fejt vissza.
-- A csonkolt LZW stream csak a hosszából ismerhető fel: az LZW-ben nincs záró blokk vagy ellenőrzőösszeg, ezért a hiányzó EOD kód megjegyzés, ha a `/Length` biztosan megadja a stream végét, és hiba, ha nem (10.9). Egy `/Length`-hez igazított, de csonka LZW adat (pl. `samples/lzw_trunc.pdf`) így nem hiba. A Flate-nél a hiányzó záró blokk mindig hiba.
-- A TIFF-predictor csak 8 bit/komponensre működik; a `/DecodeParms` hivatkozott (`R`) értékei `TypeError`-t, azaz hamis `Predictor:` hibát adnak.
-- Inline image (`BI ... ID ... EI`) csak tartalom-streamen belül létezik, amit a parser objektumszinten nem elemez; a `parse_pdf_obj` `BI`/`ID`/`EI` ága gyakorlatilag csak szemétnél fut (a kiírás 256 byte-ra vágva). A content streamet a `content_ops` dolgozza fel (4.4), az inline képet egyben.
-- Validate módban (`walk_xref`) a rejtett, xref-ben nem szereplő obj-ok nem kerülnek elő (szándékos: a szerkesztett PDF-ben ugyanaz az obj többször is szerepel, csak az utolsó érvényes).
-- Minden streamet kibont (képeket is), ami nagy fájloknál lassú, de ez a tömörítési hibák felderítéséhez kell.
-- A `pdf2str` korlátai a 4.5 pontban: nincs OCR, a saját kódolású beágyazott font és a `/ToUnicode` nélküli (nem Unicode-kódú) CID font karakterei kimaradnak, a többhasábos oldalt nem rendezi át.
+- Resolving a referenced `/Length` relies on an object of the form `N G obj <number> endobj` in the file; if the length object is in an object stream, it is not found, and the search for `endstream` decides (as before).
+- An encrypted PDF is decrypted only with an empty user password (one with a user password is not); `/Encrypt` is only learnt from the trailer, not from a `trailer` found during `scan_objs`; a direct (not referenced) `/Encrypt` dictionary and streams with a `/Crypt` filter are not decrypted.
+- A truncated LZW stream can only be recognised from its length: LZW has no closing block or checksum, so a missing EOD code is a note if `/Length` reliably gives the end of the stream, and an error if it does not (10.9). LZW data that is truncated but matches `/Length` (e.g. `samples/lzw_trunc.pdf`) is therefore not an error. For Flate a missing final block is always an error.
+- The TIFF predictor only works for 8 bits per component; referenced (`R`) values of `/DecodeParms` give a `TypeError`, i.e. a false `Predictor:` error.
+- An inline image (`BI ... ID ... EI`) exists only inside a content stream, which the parser does not analyse at object level; the `BI`/`ID`/`EI` branch of `parse_pdf_obj` practically runs only on junk (the output is cut to 256 bytes). Content streams are processed by `content_ops` (4.4), with the inline image as one item.
+- In validate mode (`walk_xref`) hidden objects that are not in the xref do not turn up (intentional: in an edited PDF the same object occurs several times, and only the last one is valid).
+- It decodes every stream (images too), which is slow on large files, but this is needed to detect compression errors.
+- The limitations of `pdf2str` are in 4.5: no OCR, the characters of an embedded font with its own encoding and of a CID font without `/ToUnicode` (with non-Unicode codes) are left out, a multi-column page is not rearranged.
 
-## 10. Javítási napló: az eredeti változat hibái (mind javítva)
+## 10. Fix log: bugs of the original version (all fixed)
 
-**Ebben a fejezetben nincs nyitott hiba.** Az itt leírt hibák az eredeti (`d993039`) változat átnézésekor és a későbbi ellenőrzésekkor kerültek elő, mindegyik az adott bemenettel **reprodukálva** lett, és mindegyik **javítva van a repóban** (egy-egy külön commit, az alpontok elején megnevezve). A fejezet azért marad meg, mert dokumentálja, miért úgy működik a kód, ahogy, és mert a `samples_new/` regressziós mintái (11. fejezet) ezekre a pontokra hivatkoznak. Az alpontok a hiba eredeti leírását, a reprodukciót és a megvalósított javítást tartalmazzák; a 10.1–10.7 pontokban a sorszámok az **eredeti** változatra vonatkoznak, a többi pont függvénynévvel hivatkozik.
+**There is no open bug in this chapter.** The bugs described here turned up during the review of the original (`d993039`) version and during later checks; each of them was **reproduced** with the given input, and each of them **is fixed in the repository** (one separate commit each, named at the beginning of the subsections). The chapter is kept because it documents why the code works the way it does, and because the regression samples in `samples_new/` (chapter 11) refer to these points. The subsections contain the original description of the bug, the reproduction and the fix that was implemented; in 10.1–10.7 the line numbers refer to the **original** version, the other points refer to function names.
 
-### 10.1 A buffer legvégén álló szám/kulcsszó utolsó karaktere elveszik – `parse_pdf_param`, 501–510. sor (javítva)
+### 10.1 The last character of a number/keyword at the very end of the buffer is lost – `parse_pdf_param`, lines 501–510 (fixed)
 
-> **Javítva**: commit `22a058a`. Teszt: `samples_new/01_objstm_last_token.pdf`.
+> **Fixed**: commit `22a058a`. Test: `samples_new/01_objstm_last_token.pdf`.
 
-A "read BODY" ciklus a következő karaktert **előreolvassa**, mielőtt az aktuálist hozzáfűzné; ha a token pontosan a `pend`-nél ér véget, a ciklus a hozzáfűzés előtt kilép. Egykarakteres token esetén üres `b''` jön vissza.
+The "read BODY" loop **reads ahead** the next character before appending the current one; if the token ends exactly at `pend`, the loop exits before the append. For a one-character token an empty `b''` is returned.
 
-Reprodukció:
+Reproduction:
 
 ```
 parse_pdf_obj(b'123',0,3)     -> [12]
 parse_pdf_obj(b'true',0,4)    -> [b'tru']
 parse_pdf_obj(b'12 0 R',0,6)  -> [12, 0, b'']
-objstm: '1 0 2 8 <</A 1>>612'  -> #2 = 61   (612 helyett)
+objstm: '1 0 2 8 <</A 1>>612'  -> #2 = 61   (instead of 612)
 ```
 
-Hatás: az objektum-streamek **utolsó** obj-ának utolsó tokenje (ha a stream nem whitespace-szel végződik), valamint az `objstm` régió-határon záródó tokenek. A fő fájlnál ritkán érint (a `%%EOF` és az `endobj` külön kezelt), de pl. egy `/Count 5`-tel záródó objstm-obj oldalszáma elveszik. A megvalósított javítás: a ciklus szerkezetének megfordítása (először hozzáfűzés, majd a következő karakter vizsgálata `p<pend` feltétellel).
+Effect: the last token of the **last** object of object streams (if the stream does not end in whitespace), and tokens ending on an `objstm` region boundary. It rarely affects the main file (`%%EOF` and `endobj` are handled separately), but e.g. the page count of an objstm object ending in `/Count 5` is lost. The fix implemented: reversing the structure of the loop (append first, then examine the next character under the `p<pend` condition).
 
-### 10.2 Nem numerikus `startxref` érték → 10-es súlyú "exception" hiba tracebackkel – `parse`, 851. sor (javítva)
+### 10.2 Non-numeric `startxref` value → weight-10 "exception" error with a traceback – `parse`, line 851 (fixed)
 
-> **Javítva**: commit `3250f1b`. Teszt: `samples_new/02_startxref_no_value.pdf`.
+> **Fixed**: commit `3250f1b`. Test: `samples_new/02_startxref_no_value.pdf`.
 
-Az `int(d[o:q])` a külső `try`-ba esik, így pl. egy `startxref\n%%EOF` (hiányzó offset) fájl `XREF: exception!!! Traceback ...` hibát kap (súly 10), és az xref-keresési tartalék (`rfind(b'xref')`) sem fut le. Ezen felül a `parse_pdf_obj` is ad egy `Xref: INVALID offset format` hibát ugyanerre.
+`int(d[o:q])` falls into the outer `try`, so e.g. a file with `startxref\n%%EOF` (missing offset) gets an `XREF: exception!!! Traceback ...` error (weight 10), and the xref search fallback (`rfind(b'xref')`) does not run either. On top of that, `parse_pdf_obj` also gives an `Xref: INVALID offset format` error for the same thing.
 
-Reprodukció: minimális fájl `startxref\n%%EOF` végződéssel → `errcnt=11`, az első hiba egy traceback.
+Reproduction: a minimal file ending in `startxref\n%%EOF` → `errcnt=11`, the first error is a traceback.
 
-A megvalósított javítás: az `int()` külön `try`-ba, célzott üzenettel (`XREF: invalid startxref value`), és utána a meglévő `rfind`-es tartalék futtatása.
+The fix implemented: `int()` in its own `try`, with a targeted message (`XREF: invalid startxref value`), followed by running the existing `rfind` fallback.
 
-### 10.3 Hivatkozott `/Length` + tömörítetlen csatolmány, amelyben `endstream` szerepel → a csatolmány csonkul – `parse_pdf_obj`, 642. és 667. sor (javítva)
+### 10.3 Referenced `/Length` + uncompressed attachment containing `endstream` → the attachment is truncated – `parse_pdf_obj`, lines 642 and 667 (fixed)
 
-> **Javítva**: commit `06c024d` (`resolve_length`, `lenref`). Teszt: `samples_new/03_indirect_length_embedded_pdf.pdf`.
+> **Fixed**: commit `06c024d` (`resolve_length`, `lenref`). Test: `samples_new/03_indirect_length_embedded_pdf.pdf`.
 
-Indirekt `/Length` esetén mindig az első `endstream` szövegig tart a stream. Egy tömörítetlen `/EmbeddedFile`, amely maga is PDF (vagy bármi, amiben `endstream` van), az első belső `endstream`-nél elvágódik; a maradékot a lexer tokenként olvassa, és hamis `INVALID object type: b'endstream'` hibák keletkeznek.
+With an indirect `/Length` the stream always lasts until the first `endstream` text. An uncompressed `/EmbeddedFile` that is itself a PDF (or anything that contains `endstream`) is cut at the first inner `endstream`; the lexer reads the rest as tokens, and false `INVALID object type: b'endstream'` errors arise.
 
-Reprodukció: beágyazott 60 byte-os mini-PDF, `/Length 5 0 R` → 38 byte tartalom, plusz a hamis hiba.
+Reproduction: an embedded 60-byte mini PDF, `/Length 5 0 R` → 38 bytes of content, plus the false error.
 
-A megvalósított javítás: a `PDFParser.resolve_length` az `obj_starts()` gyorsítótárból megkeresi a `N G obj <szám> endobj` objektumot (az utolsó előfordulást), a `parse_pdf_obj` ezt a `lenref` visszahíváson kapja, és a hosszat csak akkor használja, ha utána tényleg `endstream` áll, ahogy a közvetlen `/Length`-nél. A rossz feloldás így nem árt: marad az `endstream` keresése.
+The fix implemented: `PDFParser.resolve_length` finds the `N G obj <number> endobj` object in the `obj_starts()` cache (the last occurrence), `parse_pdf_obj` gets it through the `lenref` callback, and the length is used only if `endstream` really follows, as with a direct `/Length`. A wrong resolution therefore does no harm: the search for `endstream` remains.
 
-### 10.4 Csatolmány-nevek sorrend alapján párosulnak – `analyze_obj`, 1470–1477. sor és `parse_stream`, 1216–1218. sor (javítva)
+### 10.4 Attachment names are paired by order – `analyze_obj`, lines 1470–1477 and `parse_stream`, lines 1216–1218 (fixed)
 
-> **Javítva**: commit `51c9808` (`efnames`, `filestreams`, `name_files`; a `streamname` megszűnt), kiegészítve a hivatkozott `/EF 39 0 R` alakkal (`efrefs`, `efdicts`), amelyet a privát minták összehasonlító futása hozott elő. Teszt: `samples_new/04a_...`, `04b_...`, `04c_...`.
+> **Fixed**: commit `51c9808` (`efnames`, `filestreams`, `name_files`; `streamname` is gone), extended with the referenced `/EF 39 0 R` form (`efrefs`, `efdicts`), which the comparison run on the private samples brought up. Test: `samples_new/04a_...`, `04b_...`, `04c_...`.
 
-A Filespec neve a `streamname` változóba kerül, és a **következő** `/EmbeddedFile` kapja meg; utólag csak az utolsó `pdfstream.dat` nevezhető át. Két Filespec, majd két stream sorrendnél az első stream a második nevét kapja, a második névtelen marad. A kód a `/EF << /F 3 0 R >>` hivatkozást (amely egyértelműen összeköti a kettőt) nem használja. A szerző maga is jelzi ("hu de gany").
+The name of the Filespec goes into the `streamname` variable, and the **next** `/EmbeddedFile` gets it; afterwards only the last `pdfstream.dat` can be renamed. With two Filespecs followed by two streams, the first stream gets the name of the second and the second stays unnamed. The code does not use the `/EF << /F 3 0 R >>` reference (which unambiguously links the two). The author notes it too ("hu de gany", roughly "ugly hack").
 
-Reprodukció: Filespec(alpha, EF→3), Filespec(beta, EF→4), stream 3 (`AAAAA`), stream 4 (`BBBBB`) → `[(AAAAA, 'beta.txt'), (BBBBB, 'pdfstream.dat')]`.
+Reproduction: Filespec(alpha, EF→3), Filespec(beta, EF→4), stream 3 (`AAAAA`), stream 4 (`BBBBB`) → `[(AAAAA, 'beta.txt'), (BBBBB, 'pdfstream.dat')]`.
 
-A megvalósított javítás: az `analyze_obj` az `/EF` dict `/F`/`/UF` hivatkozásait `efnames[stream oid] = név` térképbe teszi, a `parse_stream` a csatolmány `content`-indexét obj-szám szerint jegyzi (`filestreams`), és a feldolgozás végén a `name_files` párosítja őket. A `streamname` mechanizmus megszűnt. Ez a többszörös csatolmányú (pl. PDF/A-3, ZUGFeRD) fájloknál számít.
+The fix implemented: `analyze_obj` puts the `/F`/`/UF` references of the `/EF` dict into the `efnames[stream oid] = name` map, `parse_stream` records the `content` index of the attachment by object number (`filestreams`), and `name_files` pairs them at the end of processing. The `streamname` mechanism is gone. This matters for files with several attachments (e.g. PDF/A-3, ZUGFeRD).
 
-### 10.5 `rfind(b'xref')` a korábbi `startxref` kulcsszóban is talál – 893., 1050. és 1270. sor (javítva)
+### 10.5 `rfind(b'xref')` also matches inside an earlier `startxref` keyword – lines 893, 1050 and 1270 (fixed)
 
-> **Javítva**: commit `837eeba` (`rfind_xref`, `re_xrefkw`). Teszt: `samples_new/05_bad_startxref_xrefstream_prev_section.pdf`.
+> **Fixed**: commit `837eeba` (`rfind_xref`, `re_xrefkw`). Test: `samples_new/05_bad_startxref_xrefstream_prev_section.pdf`.
 
-A `xref` részstringje a `startxref`-nek. Ha a fájl csak xref streameket használ (nincs ASCII `xref`), de van benne korábbi incremental-update `startxref`, a három tartalék-keresés annak belsejébe mutat: a `parse_xref` ezt `xref` táblaként próbálja olvasni (`invalid subsection header` hiba), a `find_last_xref` pedig hamis `startxref`-eltolást számol a `TRANSFER` heurisztikának.
+`xref` is a substring of `startxref`. If the file uses only xref streams (no ASCII `xref`) but contains an earlier incremental-update `startxref`, the three fallback searches point inside it: `parse_xref` tries to read it as an `xref` table (`invalid subsection header` error), and `find_last_xref` computes a false `startxref` shift for the `TRANSFER` heuristic.
 
-Reprodukció: két szekciós fájl, a második xref stream → `rfind` = a korábbi `startxref`+5.
+Reproduction: a two-section file, the second one an xref stream → `rfind` = the earlier `startxref`+5.
 
-A megvalósított javítás: közös `rfind_xref(start, end)` segédfüggvény a `re_xrefkw` mintával (`(?<![a-zA-Z])xref(?![a-zA-Z])`), amely az utolsó találatot adja; a három hely ezt hívja.
+The fix implemented: a common `rfind_xref(start, end)` helper with the `re_xrefkw` pattern (`(?<![a-zA-Z])xref(?![a-zA-Z])`), which returns the last match; the three places call it.
 
-### 10.6 `self.startxref` a `base` korrekció előtti értéket tárolja – 852. sor (javítva)
+### 10.6 `self.startxref` stores the value from before the `base` correction – line 852 (fixed)
 
-> **Javítva**: commit `fbf138b`. Teszt: `samples_new/06_junk_before_header.pdf`.
+> **Fixed**: commit `fbf138b`. Test: `samples_new/06_junk_before_header.pdf`.
 
-Ha a fejléc előtt szemét van és az offsetek a fejléchez relatívak (`base=hdr`), a `self.startxref[0]` a korrigálatlan `o`. A `check_transfer` ezt hasonlítja a `find_last_xref` abszolút pozíciójához, így `xdelta = hdr` hamis eltolás jön ki, ami befolyásolhatja a `TRANSFER` döntést (`xok`, `xsign`) és az üzenet `startxref off by N` részét.
+If there is junk before the header and the offsets are relative to the header (`base=hdr`), `self.startxref[0]` is the uncorrected `o`. `check_transfer` compares it with the absolute position from `find_last_xref`, so a false shift of `xdelta = hdr` comes out, which may influence the `TRANSFER` decision (`xok`, `xsign`) and the `startxref off by N` part of the message.
 
-Reprodukció: 8 byte szemét + helyes fájl → `base=8`, `startxref=(40, ...)`, `find_last_xref=48`.
+Reproduction: 8 bytes of junk + a correct file → `base=8`, `startxref=(40, ...)`, `find_last_xref=48`.
 
-A megvalósított javítás: a `self.startxref` a `base` korrekció után, közvetlenül az xref feldolgozása előtt kap értéket.
+The fix implemented: `self.startxref` gets its value after the `base` correction, right before the xref is processed.
 
-### 10.7 Négyzetes idejű részek nagy, sérült fájlokon (javítva)
+### 10.7 Quadratic-time parts on large, damaged files (fixed)
 
-> **Javítva**: commit `6c32c09` (`walk_xref` az `obj_starts()`-ból, `counts_upto`). Teszt: `samples_new/07_validate_bad_xref_offsets.pdf` és a `counts_upto` egységteszt.
+> **Fixed**: commit `6c32c09` (`walk_xref` from `obj_starts()`, `counts_upto`). Test: `samples_new/07_validate_bad_xref_offsets.pdf` and the `counts_upto` unit test.
 
-- `walk_xref`, 941. sor: minden rossz xref-bejegyzésre külön teljes-fájl regex keresés (`badxref × fájlméret`). A már meglévő, gyorsítótárazott `obj_starts()` térkép ugyanezt adja egy menetben.
-- `check_xref_shift`, 1325–1326. sor: minden sorra `d.count(b'\r\n', 0, P)` a fájl elejétől (`badxref × fájlméret`). A sorok pozíció szerint rendezettek, így a számlálás inkrementálisan, egy menetben elvégezhető.
+- `walk_xref`, line 941: a separate whole-file regex search for every bad xref entry (`badxref × file size`). The already existing, cached `obj_starts()` map gives the same in one pass.
+- `check_xref_shift`, lines 1325–1326: `d.count(b'\r\n', 0, P)` from the start of the file for every row (`badxref × file size`). The rows are sorted by position, so the counting can be done incrementally, in one pass.
 
-Egy 50 MB-os, több ezer rossz bejegyzésű fájlnál ez percekig tarthatott. Nem helyességi hiba volt, de a "megengedő, mindent feldolgoz" célnak ellentmondott.
+On a 50 MB file with several thousand bad entries this could take minutes. It was not a correctness bug, but it contradicted the "lenient, processes everything" goal.
 
-### 10.8 Kisebb észrevételek (lezárva)
+### 10.8 Minor remarks (closed)
 
-- A nem használt `deflate_complete` és `import base64` törölve (commit `900aeb0`).
-- Az objstm-fejléc sorrendje és a mély fejléc a 10.10–10.11-be került (javítva).
-- **`analyze_obj` /Launch**: az `objs[i-2]` őrfeltételt kapott (commit `276030f`). Működési hibát nem okozott: az `analyze_obj` tokenlistája mindig `oid gen obj`-jal kezdődik, így az index legalább 2.
-- **Kiírások mérete**: a közvetlen `/JS` string és az `embedded image` kiírása is 256 byte-ra vágva (commit `1f3c4fa`); a `content` teljes marad.
-- **`os.listdir`** a parancssori indításban: nem létező útvonalnál kivétellel leáll. Nem javítjuk, csak tesztelésnél fut, jó paraméterrel.
+- The unused `deflate_complete` and `import base64` were removed (commit `900aeb0`).
+- The order of the objstm header and the deep header moved to 10.10–10.11 (fixed).
+- **`analyze_obj` /Launch**: `objs[i-2]` got a guard condition (commit `276030f`). It caused no malfunction: the token list of `analyze_obj` always starts with `oid gen obj`, so the index is at least 2.
+- **Size of the output**: the printing of a direct `/JS` string and of the `embedded image` is cut to 256 bytes as well (commit `1f3c4fa`); `content` stays complete.
+- **`os.listdir`** in the command-line entry point: it stops with an exception on a non-existent path. Not fixed; it only runs in testing, with a good argument.
 
-### 10.9 LZW: `/EarlyChange 0` hamis „invalid code” hibák, hiányzó EOD kód hibaként – `LZWDecode` (javítva)
+### 10.9 LZW: false "invalid code" errors with `/EarlyChange 0`, missing EOD code reported as an error – `LZWDecode` (fixed)
 
-> **Javítva**: commitok `a729b3d` (EarlyChange), `eaf0415` (EOD megjegyzés) és `2e3b28d` (csak biztos hossznál). Teszt: `samples_new/08_lzw_earlychange0_no_eod.pdf`.
+> **Fixed**: commits `a729b3d` (EarlyChange), `eaf0415` (EOD as a note) and `2e3b28d` (only with a certain length). Test: `samples_new/08_lzw_earlychange0_no_eod.pdf`.
 
-A privát minták összehasonlító futásán derült ki (`err_lzw` könyvtár): egy fájl 5 LZW streamje mind `/EarlyChange 0`-val készült, és az író egyiknél sem írta ki a záró (EOD) kódot. A dekóder csak az EarlyChange=1 szélességváltást ismerte, ezért a 511./512. kód után két streamnél hamis „invalid code 1023 (dict size 511)” / „invalid code 936” hibát adott, és a kibontás a kép töredékénél megállt (10937 byte a 244280 helyett). A másik három streamnél a hiányzó EOD kód volt hiba, holott mind az 5 stream pontosan a kép méretére bomlik ki. A régi kód egyiküknél (obj 97) azért nem szólt, mert a hivatkozott `/Length` feloldása előtt a sorvége byte-ot is az adathoz vette, és annak első 5 bitje véletlenül kiegészítette a félbemaradt STOP kódot.
+It came up in the comparison run on the private samples (`err_lzw` directory): all 5 LZW streams of one file were made with `/EarlyChange 0`, and the writer did not write the end (EOD) code for any of them. The decoder only knew the EarlyChange=1 width change, so after the 511th/512th code it gave a false "invalid code 1023 (dict size 511)" / "invalid code 936" error on two streams, and decoding stopped at a fraction of the image (10,937 bytes instead of 244,280). For the other three streams the missing EOD code was the error, although all 5 streams decode to exactly the size of the image. The old code did not complain about one of them (obj 97) because, before the referenced `/Length` was resolved, it took the line-ending byte as data too, and its first 5 bits happened to complete the unfinished STOP code.
 
-A megvalósított javítás: a `LZWDecode` `early` paramétert kap a stream `/DecodeParms`-ából (a szélességváltás feltétele `dictlen + early >= 2^bits`). A buffer vége EOD nélkül `note` lesz a dekódolt mérettel, ha a stream vége biztos (`PDFStream.exact`: a `parse_pdf_obj` a `/Length` után megtalálta az `endstream`-et, tehát az író pont ennyit írt ki, csak az EOD-t hagyta el), és `error` marad, ha az `endstream` keresése döntött (rossz vagy feloldhatatlan `/Length`, hiányzó `endstream`), mert az csonkolásra is utalhat. A deflate hiányzó adler32-jével analóg döntés, a hossz-bizonyosság feltételével.
+The fix implemented: `LZWDecode` gets an `early` parameter from the `/DecodeParms` of the stream (the condition of the width change is `dictlen + early >= 2^bits`). The end of the buffer without an EOD becomes a `note` with the decoded size if the end of the stream is certain (`PDFStream.exact`: `parse_pdf_obj` found `endstream` after `/Length`, so the writer wrote out exactly this much and only left the EOD out), and stays an `error` if the search for `endstream` decided (wrong or unresolvable `/Length`, missing `endstream`), because that may also indicate truncation. A decision analogous to the missing adler32 of deflate, with the condition that the length is certain.
 
-### 10.10 Objstm: az obj-határok a fejléc sorrendjéből – `parse_objstm` (javítva)
+### 10.10 Objstm: object boundaries taken from the header order – `parse_objstm` (fixed)
 
-> **Javítva**: commit `3d8fde8`. Teszt: `samples_new/09_objstm_unsorted_header.pdf`.
+> **Fixed**: commit `3d8fde8`. Test: `samples_new/09_objstm_unsorted_header.pdf`.
 
-Az object stream fejlécének `oid offset` párjait a kód offset szerint növekvőnek feltételezte: a k-adik obj vége a k+1-edik pár offsetje volt. A specifikáció (ISO 32000-1, 7.5.7) valóban növekvő sorrendet ír elő, tehát a rendezetlen fejléc szabálysértő, de a tűrő feldolgozás a „megengedő” célnak és a biztonsági vizsgálatnak is megfelel (egy szándékosan rendezetlen fejléccel nem lehet objektumot elrejteni). Fordított sorrendnél a következő pár offsetje kisebb, ezért hamis „invalid offset” hiba lett és az obj kimaradt; nagyobb ugrásnál több obj olvadt egy tokenlistába, és az `analyze_obj` az egyik obj `/JS`-ét vagy `/Type /Page`-ét a másik számához kötötte. Kísérlet: ugyanaz a két oldal-obj a fejléc két sorrendjével 2, ill. 1 oldalt és egy hamis hibát adott.
+The code assumed the `oid offset` pairs of the object stream header to be in increasing offset order: the end of the k-th object was the offset of the (k+1)-th pair. The specification (ISO 32000-1, 7.5.7) does prescribe increasing order, so an unsorted header violates it, but tolerant processing serves both the "lenient" goal and the security check (a deliberately unsorted header cannot be used to hide an object). With reversed order the offset of the next pair is smaller, so a false "invalid offset" error arose and the object was skipped; with a larger jump several objects merged into one token list, and `analyze_obj` attached the `/JS` or the `/Type /Page` of one object to the number of the other. Experiment: the same two page objects gave 2 pages with one header order, and 1 page plus a false error with the other.
 
-A megvalósított javítás: a határ a rákövetkező, offset szerint nagyobb obj kezdete (rendezett offsethalmaz), az utolsóé az adat vége.
+The fix implemented: the boundary is the start of the next object by offset (sorted offset set), and for the last one the end of the data.
 
-### 10.11 A `%PDF` fejléc az első 1024 byte-on túl – `parse`, `scan_objs` (javítva)
+### 10.11 The `%PDF` header beyond the first 1024 bytes – `parse`, `scan_objs` (fixed)
 
-> **Javítva**: commit `1a47bea`. Teszt: `samples_new/10_deep_header_text_after_version.pdf`.
+> **Fixed**: commit `1a47bea`. Test: `samples_new/10_deep_header_text_after_version.pdf`.
 
-A fejlécet a kód az első 1024 byte után is megtalálja (`deep_header`, pl. RTFD csomagba ágyazott PDF), de a fejléc-sor további feldolgozásában három ciklus abszolút `p<1024` korláttal futott: a verzió utáni rész átugrása a sor végéig, a bináris komment átugrása, és a `scan_objs` elején az első `N G obj` keresése. 1024 utáni fejlécnél ezek eleve nem futottak le. Következmény: a `binheader` hamis lett (a TRANSFER-üzenet „binary header comment: NO” részét rontotta), `bad pdf header!` íródott ki, és ha a verzió után szöveg állt a sorban (`%PDF-1.5 www.opoosoft.com`), az objektumként értelmeződött: hamis „INVALID object type” hiba, amit ugyanez a fájl kevesebb szeméttel hiba nélkül átvészelt.
+The code finds the header after the first 1024 bytes as well (`deep_header`, e.g. a PDF embedded in an RTFD package), but in the further processing of the header line three loops ran with an absolute `p<1024` limit: skipping the part after the version to the end of the line, skipping the binary comment, and searching for the first `N G obj` at the start of `scan_objs`. With a header beyond 1024 these did not run at all. Consequence: `binheader` became false (it spoiled the "binary header comment: NO" part of the TRANSFER message), `bad pdf header!` was printed, and if text followed the version in the line (`%PDF-1.5 www.opoosoft.com`), it was interpreted as an object: a false "INVALID object type" error, which the same file survived without an error when it had less junk.
 
-A megvalósított javítás: a korlátok a fejléchez relatívak (`hdr+1024`, ill. a fejléc végétől 1024), 0 offsetű fejlécnél változatlan érték.
+The fix implemented: the limits are relative to the header (`hdr+1024`, and 1024 from the end of the header); for a header at offset 0 the value is unchanged.
 
-### 10.12 Titkosítás: V4 kulcshossz és a `/StmF` `/StrF` alapértelmezése – `setup_crypt` (javítva)
+### 10.12 Encryption: V4 key length and the default of `/StmF` `/StrF` – `setup_crypt` (fixed)
 
-> **Javítva** a titkosítás (commit `1af305d`) ellenőrzésekor. Teszt: `samples_new/12g_enc_aes128_no_length.pdf` (és a 12a–12f a visszafejtés egészére).
+> **Fixed** while verifying the encryption (commit `1af305d`). Test: `samples_new/12g_enc_aes128_no_length.pdf` (and 12a–12f for decryption as a whole).
 
-Az ellenőrzés: a beépített RC4 és AES (CBC, 128/192/256 bit, titkosítás és visszafejtés) 900 véletlen vektoron és a FIPS-197 C.1 vektoron egyezik a pycryptodome-mal; a pypdf-fel generált fájlok mind az öt módban (RC4-40, RC4-128, AES-128, AES-256 R5, AES-256 R6) helyesen fejtődnek vissza, a csatolmány byte-ra egyezik a pypdf saját visszafejtésével, a felhasználói jelszavas fájl zárt marad; a sebesség CPythonnal AES-128-nál 1,3 MB/s, RC4-nél 5,2 MB/s. Két hiba került elő: V4 AESV2-nél a felső szintű `/Length` elmaradhat (a crypt filter `/Length 16`-ja adja a hosszt), és a 40 bites alapértelmezéssel a kulcs rossz, a fájl hamisan „jelszó kell” lett; a hiányzó `/StmF` `/StrF` a szabvány szerint `/Identity` (nincs titkosítva), a kód titkosítottnak vette. A megvalósított javítás: a crypt filter `/Length`-e (byte vagy bit) felülírja a felső szintűt, AESV2-nél mindig 16 byte; `None` → `/Identity`.
+The verification: the built-in RC4 and AES (CBC, 128/192/256 bit, encryption and decryption) agree with pycryptodome on 900 random vectors and on the FIPS-197 C.1 vector; files generated with pypdf decrypt correctly in all five modes (RC4-40, RC4-128, AES-128, AES-256 R5, AES-256 R6), the attachment is byte-identical to the result of pypdf's own decryption, and the file with a user password stays closed; the speed with CPython is 1.3 MB/s for AES-128 and 5.2 MB/s for RC4. Two bugs turned up: for V4 AESV2 the top-level `/Length` may be missing (the `/Length 16` of the crypt filter gives the length), and with the 40-bit default the key was wrong, so the file falsely became "password needed"; a missing `/StmF` `/StrF` is `/Identity` (not encrypted) by the standard, but the code took it as encrypted. The fix implemented: the `/Length` of the crypt filter (bytes or bits) overrides the top-level one, and it is always 16 bytes for AESV2; `None` → `/Identity`.
 
-### 10.13 `/Length` nélküli rövid stream adata elveszik – `parse_pdf_obj` (javítva)
+### 10.13 The data of a short stream without `/Length` is lost – `parse_pdf_obj` (fixed)
 
-> **Javítva**: commit `3f96ae2`. Teszt: `samples_new/16a_stream_no_length_short.pdf`.
+> **Fixed**: commit `3f96ae2`. Test: `samples_new/16a_stream_no_length_short.pdf`.
 
-A nitropdf (a pdfparse3 C++ átirata, jpeg-nitro) átnézésekor került elő, a hiba az eredetiben is megvolt. Ha a `/Length` rossz, a stream az `endstream`-ig tart, de 3 byte eltérésig a `/Length` marad érvényben (az `endstream` előtti sorvége miatt). Ezt a tűrést a `/Length` **nélküli** stream is megkapta (ott a hossz 0-nak számított): a legfeljebb 3 byte-os adata elveszett, üres stream lett. A megvalósított javítás: `/Length` nélkül minden az `endstream`-ig a stream (a sorvégével együtt, ahogy a hosszabb, `/Length` nélküli streameknél eddig is).
+It turned up during the review of nitropdf (the C++ port of pdfparse3, jpeg-nitro); the bug was in the original as well. If `/Length` is wrong, the stream lasts until `endstream`, but up to a difference of 3 bytes `/Length` stays in effect (because of the line ending before `endstream`). A stream **without** `/Length` got this tolerance too (its length counted as 0 there): its data of at most 3 bytes was lost and it became an empty stream. The fix implemented: without `/Length` everything up to `endstream` is the stream (including the line ending, as it has always been for longer streams without `/Length`).
 
-### 10.14 Szűretlen inline kép: a pixelek közti ` EI ` lezárja a képet – `content_ops` (javítva)
+### 10.14 Unfiltered inline image: an ` EI ` among the pixels closes the image – `content_ops` (fixed)
 
-> **Javítva**: commit `f2c4d62`. Teszt: a `content_ops inline image` egységtesztek a `run_tests.py`-ban.
+> **Fixed**: commit `f2c4d62`. Test: the `content_ops inline image` unit tests in `run_tests.py`.
 
-Az inline kép végét az első whitespace-ek közti `EI` jelölte. Szűretlen képnél az adat nyers pixel, amelyben ez a három byte előfordulhat: a kép ott véget ért, a maradék pixeleket a lexer operátorokként olvasta (`BI /W 7 /H 1 /BPC 8 /CS /G ID x EI y! EI` → egy 1 byte-os kép, majd `y!` és `EI` „operátorok”). A megvalósított javítás: szűretlen képnél (nincs `/F`) az adat hossza a méreteiből adódik (sor = `/W` × komponens × `/BPC`, byte-ra kerekítve, × `/H`; `/IM true`: 1 bit; a `/CS` `/G`, `/RGB`, `/CMYK`, `/I` és a hosszú nevek); ha ennyi byte (vagy a `/L`) után whitespace, majd `EI` áll, ott a kép vége, és ez az `EI` után határoló jel is jöhet. Ha a méret nem számolható, nem fér el, vagy utána nincs `EI`, marad az `EI` keresése (szűrt képnél az `EI%` adat is lehet, ott nem zár).
+The end of an inline image was marked by the first `EI` between whitespace. For an unfiltered image the data is raw pixels, in which these three bytes can occur: the image ended there, and the lexer read the remaining pixels as operators (`BI /W 7 /H 1 /BPC 8 /CS /G ID x EI y! EI` → a 1-byte image, then the "operators" `y!` and `EI`). The fix implemented: for an unfiltered image (no `/F`) the length of the data follows from its dimensions (row = `/W` × components × `/BPC`, rounded up to bytes, × `/H`; `/IM true`: 1 bit; the `/CS` values `/G`, `/RGB`, `/CMYK`, `/I` and the long names); if whitespace and then `EI` follow after that many bytes (or after `/L`), that is the end of the image, and this `EI` may be followed by a delimiter as well. If the size cannot be computed, does not fit, or no `EI` follows it, the search for `EI` remains (for a filtered image `EI%` can be data too, so it does not close there).
 
-### 10.15 `/CFM /None` crypt filter: a titkosítatlan adat „visszafejtése” – `setup_crypt` (javítva)
+### 10.15 `/CFM /None` crypt filter: "decrypting" unencrypted data – `setup_crypt` (fixed)
 
-> **Javítva**: commit `ba7e67c`. Teszt: `samples_new/17a_crypt_cfm_none.pdf`.
+> **Fixed**: commit `ba7e67c`. Test: `samples_new/17a_crypt_cfm_none.pdf`.
 
-A `setup_crypt` az `/Encrypt` szótár első `/CFM`-jét vette minden filterre, és ami nem AES volt, az RC4 lett. A `/CFM /None` (és a hiányzó `/CFM`, aminek ez az alapértelmezése) azt jelenti, hogy a filter nem titkosít: egy ilyen `/StmF` melletti, nyílt szövegű streamet RC4-gyel „visszafejtettünk”, szemét lett belőle, a benne levő JS, URL vagy csatolmány elveszett, miközben a nézők látják. A megvalósított javítás: a `/CF` minden filterét külön olvassuk be (mód a `/CFM`-ből, kulcshossz a `/Length`-ből), a `/StmF` és a `/StrF` a megnevezett filtere szerint működik; a `/CF`-ben nem szereplő név `/Identity`-nek számít.
+`setup_crypt` took the first `/CFM` of the `/Encrypt` dictionary for every filter, and whatever was not AES became RC4. `/CFM /None` (and a missing `/CFM`, of which this is the default) means that the filter does not encrypt: a cleartext stream under such a `/StmF` was "decrypted" with RC4 and turned into garbage, and the JS, URL or attachment in it was lost, while the viewers do see it. The fix implemented: every filter of `/CF` is read separately (mode from `/CFM`, key length from `/Length`), and `/StmF` and `/StrF` work according to the filter they name; a name that is not in `/CF` counts as `/Identity`.
 
-### 10.16 A stream saját `/Crypt` filtere: titkosítva maradt – `decrypt_obj`, `crypt_filter` (javítva)
+### 10.16 The own `/Crypt` filter of a stream: it stayed encrypted – `decrypt_obj`, `crypt_filter` (fixed)
 
-> **Javítva**: commit `cef043f`. Teszt: `samples_new/18a`–`18h_crypt_filter_*.pdf` és a `/Crypt` egységtesztek.
+> **Fixed**: commit `cef043f`. Test: `samples_new/18a`–`18h_crypt_filter_*.pdf` and the `/Crypt` unit tests.
 
-Egy stream a `/Filter /Crypt` szűrővel és a `/DecodeParms` `/Name`-jével a `/StmF`-től eltérő crypt filtert kérhet (ISO 32000, 7.6.5); `/StmF /Identity` mellett így csak a megnevezett streamek titkosítottak. A `decrypt_obj` az ilyen streamet kihagyta, sőt minden obj-et, amelynek tokenjei között **bárhol** `/Crypt` név állt (akár egy `/X /Crypt` bejegyzésben): a tartalma rejtve maradt a vizsgálat elől, miközben a nézők visszafejtik. A megvalósított javítás: a `crypt_filter` megkeresi a stream `/Crypt` szűrőjét és a hozzá tartozó `/Name`-et (tömbös `/Filter` és `/DecodeParms`, hivatkozott értékek is), és a megnevezett filter módjával fejt vissza; `/Identity`, hiányzó vagy ismeretlen név: változatlan; ha a streamnek nincs `/Crypt` szűrője, a `/StmF` szerint. Ha a `/StmF` és a `/StrF` is `/Identity`, a kulcshossz a többi crypt filter `/Length`-éből jön.
+With the `/Filter /Crypt` filter and the `/Name` of `/DecodeParms`, a stream can ask for a crypt filter different from `/StmF` (ISO 32000, 7.6.5); with `/StmF /Identity` only the named streams are encrypted this way. `decrypt_obj` skipped such a stream, and in fact every object that had a `/Crypt` name **anywhere** among its tokens (even in an `/X /Crypt` entry): its content stayed hidden from the analysis, while the viewers decrypt it. The fix implemented: `crypt_filter` finds the `/Crypt` filter of the stream and the `/Name` belonging to it (array `/Filter` and `/DecodeParms`, referenced values too), and decrypts with the mode of the named filter; `/Identity`, a missing or an unknown name: unchanged; if the stream has no `/Crypt` filter, according to `/StmF`. If both `/StmF` and `/StrF` are `/Identity`, the key length comes from the `/Length` of the other crypt filters.
 
-### 10.17 `refval`: négyzetes idő sok hivatkozott `/Filter`-nél (javítva)
+### 10.17 `refval`: quadratic time with many referenced `/Filter`s (fixed)
 
-> **Javítva**: commit `f3ff8b6`. Teszt: a `15g` ellenőrzés a `run_tests.py`-ban (20 000 stream, memóriában összeállítva).
+> **Fixed**: commit `f3ff8b6`. Test: the `15g` check in `run_tests.py` (20,000 streams, assembled in memory).
 
-A hivatkozott `/Filter` és `/DecodeParms` feloldása (`refval`), ha az obj nem volt az xref szerinti helyén (object streamben van, vagy nem létezik), az `obj_starts()` teljes térképén ment végig, hivatkozásonként. 30 000 ilyen stream (3,7 MB-os fájl) 25 másodperc volt, és innen négyzetesen nő. A megvalósított javítás: a `last_start` egyszer felépített indexe adja egy obj szám utolsó fejlécének pozícióját.
+Resolving a referenced `/Filter` and `/DecodeParms` (`refval`), when the object was not at its xref position (it is in an object stream, or does not exist), went through the whole `obj_starts()` map, per reference. 30,000 such streams (a 3.7 MB file) took 25 seconds, growing quadratically from there. The fix implemented: an index built once by `last_start` gives the position of the last header of an object number.
 
-### 10.18 `get_obj`: korlát nélküli egymásba ágyazódás object streamek láncán (javítva)
+### 10.18 `get_obj`: unbounded nesting along a chain of object streams (fixed)
 
-> **Javítva**: commit `fcdd6b5`. Teszt: `samples_new/15f_objstm_filter_chain_3000.pdf`.
+> **Fixed**: commit `fcdd6b5`. Test: `samples_new/15f_objstm_filter_chain_3000.pdf`.
 
-Ha egy object stream `/Filter`-e egy másik object streamben levő obj-ra hivatkozik, az megint egy harmadikban levőre, és így tovább, a `get_obj` → `objstm_members` → `get_obj` → `resolve_filter` → `deref` lánc minden tagnál mélyebbre megy: néhány száz tag után `RecursionError` a `get_obj` / `deref` hívójánál (a `parse()` nem érintett, az a fájl sorrendjében halad). A megvalósított javítás: legfeljebb 64 olvasás ágyazódhat egymásba, azon túl az obj `(None, None)`, de ez nem kerül a gyorsítótárba (felülről kérve megvan). A C++ átiratban ugyanez veremtúlcsordulás volt.
+If the `/Filter` of an object stream refers to an object in another object stream, that one again to an object in a third, and so on, the `get_obj` → `objstm_members` → `get_obj` → `resolve_filter` → `deref` chain goes deeper with every member: after a few hundred members a `RecursionError` at the caller of `get_obj` / `deref` (`parse()` is not affected, it proceeds in file order). The fix implemented: at most 64 reads may be nested; beyond that the object is `(None, None)`, but this is not cached (it is there when requested from the top). In the C++ port the same thing was a stack overflow.
 
-### 10.19 Inline kép: az `ID` utáni CR LF-ből az LF az adat elején maradt – `content_ops` (javítva)
+### 10.19 Inline image: of the CR LF after `ID`, the LF stayed at the start of the data – `content_ops` (fixed)
 
-> **Javítva**: commit `c6d6ffb`. Teszt: `samples_new/21a_inline_jpeg_id_crlf.pdf` és a `content_ops inline image` egységtesztek a `run_tests.py`-ban.
+> **Fixed**: commit `c6d6ffb`. Test: `samples_new/21a_inline_jpeg_id_crlf.pdf` and the `content_ops inline image` unit tests in `run_tests.py`.
 
-Az `ID` után egy whitespace byte-ot léptünk át. A FastReport (számlázóprogramok: Seller, HQCash, QualitySoft) a content stream sorait CR-rel zárja, az `ID` után viszont CR LF-et ír, és utána jön a JPEG (`/F [/DCT]`): az LF az adat első byte-ja lett, az `FF D8` elé került, és a képet egy dekóder sem olvasta (a nitropdf szürke téglalapot rajzolt a számlák logója helyére; a helyi korpusz 6369 PDF-jéből 112-ben van ilyen kép). A megvalósított javítás: az `ID` utáni CR LF együtt egy sorvég (a MuPDF is így olvassa). Kivétel a szűretlen kép, amelynek a méretéből (10.14) kiderül, hogy az LF az első pixele: ha az adat a CR utántól számolva ér pontosan az `EI`-ig, az LF adat; ha az LF utántól számolva, akkor sorvég. Szűrt képnél (ahol a méret nem ismert) az LF mindig sorvég.
+One whitespace byte was skipped after `ID`. FastReport (invoicing programs: Seller, HQCash, QualitySoft) ends the lines of the content stream with CR, but writes CR LF after `ID`, followed by the JPEG (`/F [/DCT]`): the LF became the first byte of the data, got in front of the `FF D8`, and no decoder could read the image (nitropdf drew a grey rectangle in place of the logo of the invoices; 112 of the 6,369 PDFs of the local corpus have such an image). The fix implemented: the CR LF after `ID` is one line ending together (MuPDF reads it this way too). The exception is an unfiltered image whose size (10.14) shows that the LF is its first pixel: if the data reaches exactly to the `EI` when counted from after the CR, the LF is data; if when counted from after the LF, it is a line ending. For a filtered image (where the size is not known) the LF is always a line ending.
 
-A C++ átiratban ugyanez a hiba megvolt, ott is javítva.
+The C++ port had the same bug, and it is fixed there as well.
 
-## 11. Tesztek (`samples_new/`, `samples/`)
+## 11. Tests (`samples_new/`, `samples/`)
 
-A `samples/` könyvtárban a szintetikus minták (`samples/*.pdf`), a generátoruk (`gen_samples.py`) és a tesztjeik: `test_samples.py` (a minták elvárt eredményei, a `pdf2str` szövege is) és `test_unit.py` (lexer, dekóderek, AES / RC4 tesztvektorok, objektum-elérés, `pdf2str` robusztusság). Leírás és futtatás: `samples/README.md`. A minták bájtra reprodukálhatók (`python3 samples/gen_samples.py` után a `git status` nem mutat változást).
+The `samples/` directory holds the synthetic samples (`samples/*.pdf`), their generator (`gen_samples.py`) and their tests: `test_samples.py` (the expected results of the samples, including the text from `pdf2str`) and `test_unit.py` (lexer, decoders, AES / RC4 test vectors, object access, `pdf2str` robustness). Description and how to run them: `samples/README.md`. The samples are byte-reproducible (after `python3 samples/gen_samples.py`, `git status` shows no change).
 
-A `samples_new/` könyvtár a 10. fejezet javításainak, a titkosításnak, az objektum-elérésnek és a `pdf2str` robusztusságának regressziós tesztjeit tartalmazza: kis, kézzel összeállított PDF-eket, mindegyik egy-egy hibát vagy esetet céloz.
+The `samples_new/` directory contains the regression tests of the fixes of chapter 10, of the encryption, of the object access and of the robustness of `pdf2str`: small, hand-assembled PDFs, each targeting one bug or case.
 
-| Fájl | Mit tesztel |
+| File | What it tests |
 |---|---|
-| `00_clean_minimal.pdf` | hibátlan minimális PDF: 0 hiba, 1/1 oldal, 3 jó xref-bejegyzés |
-| `01_objstm_last_token.pdf` | object stream, amelynek utolsó obj-a egy szám, és az adat pont ott végződik (10.1) |
-| `02_startxref_no_value.pdf` | `startxref` után rögtön `%%EOF` (10.2): célzott hiba, az xref-et a tartalék megtalálja |
-| `03_indirect_length_embedded_pdf.pdf` | tömörítetlen beágyazott PDF (benne `endstream`), hivatkozott `/Length` (10.3): teljes csatolmány, `inner.pdf` néven |
-| `04a_attachments_filespec_first.pdf`, `04b_attachments_stream_first.pdf`, `04c_attachments_indirect_ef.pdf` | két csatolmány, a Filespec-ek a streamek előtt / után, ill. hivatkozott `/EF 8 0 R` dict-tel (10.4): `alpha.txt`/`beta.txt` helyes párosítás |
-| `05_bad_startxref_xrefstream_prev_section.pdf` | ASCII xref-es első szekció + xref stream-es incremental update rossz `startxref`-fel (10.5): nincs hamis `invalid subsection header` |
-| `06_junk_before_header.pdf` | 8 byte szemét a `%PDF` előtt (10.6): `base=8`, a `startxref` a korrigált érték |
-| `07_validate_bad_xref_offsets.pdf` | validate mód, 2/4 xref-bejegyzés eltolva, a JS az egyik rossz offsetű obj-ban (10.7): a `walk_xref` mindet megtalálja |
-| `08_lzw_earlychange0_no_eod.pdf` (+ `08_payload.bin`) | három LZW csatolmány (10.9): `/EarlyChange 0` záró kód nélkül és alap EarlyChange záró kóddal (byte-ra egyeznek a payloaddal, a hiányzó EOD megjegyzés), valamint záró kód nélkül feloldhatatlan `/Length 99 0 R`-rel: ez az egyetlen hiba |
-| `09_objstm_unsorted_header.pdf` | object stream fordított sorrendű fejléccel (10.10): mindkét belső obj megvan, 3 oldal, 0 hiba |
-| `10_deep_header_text_after_version.pdf` | 2000 byte szemét a `%PDF` előtt és szöveg a verzió után a fejléc-sorban (10.11): `base=2000`, `binheader` igaz, csak a JUNK hiba |
-| `../samples/lf_text_ok.pdf`, `../samples/lf_text_crlf.pdf` | (a `samples/`-ben, a másik repóval szinkronban) csak-LF szöveges PDF és LF→CRLF-sérült változata: az `eol_repair` visszaalakítja, csak a TRANSFER marad (8. fejezet) |
-| `11c_lf_text_bad_startxref.pdf` | negatív teszt: csak-LF szöveges PDF más okból rossz `startxref`-fel: nem alakítja vissza, a szokásos `invalid startxref offset` hiba marad |
-| `11d_crlf_junk_lf_damaged_body.pdf` | CRLF-es levelezőfejléc a `%PDF` előtt + CRLF→LF-sérült törzs: a fejléctől vizsgálva visszaalakítja, TRANSFER + JUNK marad (az egész fájlt nézve kevert sorvégek lennének) |
-| `11e_lf_damaged_body_binary_tail.pdf` | CRLF→LF-sérült törzs + bináris farok a `%%EOF` után (nulla-padding, szemét): a farkat nem vizsgálja, visszaalakítja, csak a TRANSFER marad |
-| `11f_lf_damaged_body_no_eof_zero_tail.pdf` | mint a 11e, de nincs `%%EOF`, a `startxref` értéke után rögtön nulla-padding: a vizsgált rész a `startxref` soráig tart, visszaalakítja, a `missing EOF` hiba marad |
-| `12a`–`12e_enc_*.pdf` | pypdf-fel generált titkosított PDF-ek (üres felhasználói jelszó, `owner` tulajdonosi jelszó): RC4-40 (V1 R2), RC4-128 (V2 R3), AES-128 (V4 R4), AES-256 R5, AES-256 R6; JS OpenAction, URI link és `payload.bin` csatolmány, mind visszafejtve, 0 hiba, a `CRYPT:` kiírás ellenőrizve |
-| `12f_enc_userpw.pdf` | felhasználói jelszavas (`secret`) AES-128: nem fejthető vissza, a kinyert tartalomban nincs nyílt szöveg |
-| `12g_enc_aes128_no_length.pdf` | a 12c a felső szintű `/Length` nélkül: V4 AESV2-nél a kulcs akkor is 16 byte |
-| `13a_text_content_raw.pdf`, `13b_text_content_flate.pdf`, `13c_text_content_aes128.pdf` | szöveges oldaltartalom (`Tj`, `TJ`, inline kép `(`-lel az adatban), nyersen, Flate-tel, ill. pypdf-fel AES-128-cal titkosítva (4.4): a `get_obj`/`deref`/`content_ops` lánc `Hello`, `World`-öt ad, az inline kép adata ép, a font feloldva |
-| `14a_pdf2str_tf_array_operand.pdf`, `14b_pdf2str_do_dict_operand.pdf`, `14c_pdf2str_bfrange_overflow.pdf` | a `pdf2str` robusztussága (4.5): tömb a `Tf`, dict a `Do` operandusában (nincs kivétel, az `ok` szöveg megvan), túlcsorduló `bfrange` a `/ToUnicode`-ban (a `bfchar` leképezés megmarad: `H`) |
-| `15a_filter_ref_to_stream.pdf`, `15b_nested_arrays_100000.pdf`, `15c_nested_arrays_content.pdf`, `15d`/`15e_repair_length_ref_objstm_*.pdf`, `15f_objstm_filter_chain_3000.pdf` | a nitropdf (C++ átirat) átnézésének memóriahiba-mintái: stream obj-ra hivatkozó `/Filter`, 100 000 egymásba ágyazott tömb obj-ban és content streamben (a 64-es mélység alatt null), javító mód + object streambe mutató `/Length`, 3000 object stream lánca. A pdfparse3 kivétel nélkül, a várt eredménnyel olvassa őket (a C++ változat javítás előtt mindegyiken elszállt); a `15f` a `get_obj` láncát is ellenőrzi (10.18) |
-| `16a_stream_no_length_short.pdf` | `/Length` nélküli, 1 byte-os stream (10.13): az adata megvan |
-| `17a_crypt_cfm_none.pdf` | `/StmF /StdCF`, a filter `/CFM`-je `/None` (10.15): a stream változatlan (`q Q`) |
-| `18a`–`18h_crypt_filter_*.pdf` | `/StmF`, `/StrF` `/Identity`, a stream saját `/Crypt` filtere névvel kér crypt filtert (10.16): AESV2, a kulcshossz csak a filterben, nem `/StdCF` nevű filter, bitben adott `/Length`, `/Length` nélküli stream, RC4 128 és 40 bit, RC4 `/Length` nélkül; mind visszafejtve (`q Q`) |
-| `19a_hybrid_xrefstm_hidden_object.pdf`, `19b_hybrid_xrefstm_newer_revision.pdf` | hibrid xref: a 3-as obj egy object streamben van, az xref táblában szabad (`f`), a tábla `/XRefStm`-je adja meg. 19a: a rejtett obj megvan; 19b: egy újabb szekció (incremental update) felülírja. (A C++ átirat hibája volt, 13. fejezet; a Python mindig jól olvasta) |
-| `20a_rotate_beyond_int.pdf`, `20b_xrefstm_index_beyond_int.pdf`, `20c_encrypt_v_beyond_int.pdf` | egésznél nagyobb szám (41 jegy) ott, ahol egész kell: a lap `/Rotate`-je, az xref stream `/Index`-e, az `/Encrypt` `/V`, `/R`, `/P` értéke. A Python gond nélkül olvassa; a C++ átiratban az átalakítás definiálatlan volt (13. fejezet) |
-| `21a_inline_jpeg_id_crlf.pdf` | inline JPEG (`/F [/DCT]`), az `ID` után CR LF (a FastReport számláinak logója, 10.19): az adat a JPEG elejével (`FF D8`) kezdődik, mindkét változatban |
+| `00_clean_minimal.pdf` | clean minimal PDF: 0 errors, 1/1 pages, 3 good xref entries |
+| `01_objstm_last_token.pdf` | object stream whose last object is a number, with the data ending exactly there (10.1) |
+| `02_startxref_no_value.pdf` | `%%EOF` right after `startxref` (10.2): targeted error, the fallback finds the xref |
+| `03_indirect_length_embedded_pdf.pdf` | uncompressed embedded PDF (containing `endstream`), referenced `/Length` (10.3): complete attachment, named `inner.pdf` |
+| `04a_attachments_filespec_first.pdf`, `04b_attachments_stream_first.pdf`, `04c_attachments_indirect_ef.pdf` | two attachments, the Filespecs before / after the streams, or with a referenced `/EF 8 0 R` dict (10.4): correct `alpha.txt`/`beta.txt` pairing |
+| `05_bad_startxref_xrefstream_prev_section.pdf` | first section with an ASCII xref + incremental update with an xref stream and a bad `startxref` (10.5): no false `invalid subsection header` |
+| `06_junk_before_header.pdf` | 8 bytes of junk before `%PDF` (10.6): `base=8`, `startxref` is the corrected value |
+| `07_validate_bad_xref_offsets.pdf` | validate mode, 2/4 xref entries shifted, the JS is in one of the objects with a bad offset (10.7): `walk_xref` finds them all |
+| `08_lzw_earlychange0_no_eod.pdf` (+ `08_payload.bin`) | three LZW attachments (10.9): `/EarlyChange 0` without an end code and default EarlyChange with an end code (byte-identical to the payload, the missing EOD is a note), and one without an end code with an unresolvable `/Length 99 0 R`: this is the only error |
+| `09_objstm_unsorted_header.pdf` | object stream with a header in reversed order (10.10): both inner objects are found, 3 pages, 0 errors |
+| `10_deep_header_text_after_version.pdf` | 2000 bytes of junk before `%PDF` and text after the version in the header line (10.11): `base=2000`, `binheader` true, only the JUNK error |
+| `../samples/lf_text_ok.pdf`, `../samples/lf_text_crlf.pdf` | (in `samples/`, in sync with the other repository) an LF-only text PDF and its LF→CRLF damaged variant: `eol_repair` reverts it, only TRANSFER remains (chapter 8) |
+| `11c_lf_text_bad_startxref.pdf` | negative test: an LF-only text PDF whose `startxref` is wrong for another reason: it is not reverted, the usual `invalid startxref offset` error remains |
+| `11d_crlf_junk_lf_damaged_body.pdf` | mail header with CRLF before `%PDF` + CRLF→LF damaged body: examined from the header it is reverted, TRANSFER + JUNK remain (looking at the whole file the line endings would be mixed) |
+| `11e_lf_damaged_body_binary_tail.pdf` | CRLF→LF damaged body + binary tail after `%%EOF` (zero padding, junk): the tail is not examined, it is reverted, only TRANSFER remains |
+| `11f_lf_damaged_body_no_eof_zero_tail.pdf` | like 11e, but there is no `%%EOF`, zero padding follows right after the `startxref` value: the examined part lasts to the `startxref` line, it is reverted, the `missing EOF` error remains |
+| `12a`–`12e_enc_*.pdf` | encrypted PDFs generated with pypdf (empty user password, owner password `owner`): RC4-40 (V1 R2), RC4-128 (V2 R3), AES-128 (V4 R4), AES-256 R5, AES-256 R6; JS OpenAction, URI link and a `payload.bin` attachment, all decrypted, 0 errors, the `CRYPT:` output checked |
+| `12f_enc_userpw.pdf` | AES-128 with a user password (`secret`): cannot be decrypted, there is no cleartext in the extracted content |
+| `12g_enc_aes128_no_length.pdf` | 12c without the top-level `/Length`: for V4 AESV2 the key is still 16 bytes |
+| `13a_text_content_raw.pdf`, `13b_text_content_flate.pdf`, `13c_text_content_aes128.pdf` | textual page content (`Tj`, `TJ`, an inline image with a `(` in its data), raw, with Flate, and encrypted with AES-128 by pypdf (4.4): the `get_obj`/`deref`/`content_ops` chain gives `Hello`, `World`, the data of the inline image is intact, the font is resolved |
+| `14a_pdf2str_tf_array_operand.pdf`, `14b_pdf2str_do_dict_operand.pdf`, `14c_pdf2str_bfrange_overflow.pdf` | robustness of `pdf2str` (4.5): an array as the operand of `Tf`, a dict as the operand of `Do` (no exception, the `ok` text is there), an overflowing `bfrange` in `/ToUnicode` (the `bfchar` mapping survives: `H`) |
+| `15a_filter_ref_to_stream.pdf`, `15b_nested_arrays_100000.pdf`, `15c_nested_arrays_content.pdf`, `15d`/`15e_repair_length_ref_objstm_*.pdf`, `15f_objstm_filter_chain_3000.pdf` | memory-error samples from the review of nitropdf (the C++ port): a `/Filter` referring to a stream object, 100,000 nested arrays in an object and in a content stream (null below depth 64), repair mode + a `/Length` pointing into an object stream, a chain of 3000 object streams. pdfparse3 reads them without an exception, with the expected result (the C++ variant crashed on each of them before its fix); `15f` also checks the `get_obj` chain (10.18) |
+| `16a_stream_no_length_short.pdf` | 1-byte stream without `/Length` (10.13): its data is there |
+| `17a_crypt_cfm_none.pdf` | `/StmF /StdCF`, the `/CFM` of the filter is `/None` (10.15): the stream is unchanged (`q Q`) |
+| `18a`–`18h_crypt_filter_*.pdf` | `/StmF`, `/StrF` are `/Identity`, the own `/Crypt` filter of the stream asks for a crypt filter by name (10.16): AESV2, key length only in the filter, a filter not named `/StdCF`, `/Length` given in bits, stream without `/Length`, RC4 128 and 40 bit, RC4 without `/Length`; all decrypted (`q Q`) |
+| `19a_hybrid_xrefstm_hidden_object.pdf`, `19b_hybrid_xrefstm_newer_revision.pdf` | hybrid xref: object 3 is in an object stream, free (`f`) in the xref table, and given by the `/XRefStm` of the table. 19a: the hidden object is found; 19b: a newer section (incremental update) overrides it. (This was a bug of the C++ port, chapter 13; the Python has always read it correctly) |
+| `20a_rotate_beyond_int.pdf`, `20b_xrefstm_index_beyond_int.pdf`, `20c_encrypt_v_beyond_int.pdf` | a number larger than an integer (41 digits) where an integer is required: the `/Rotate` of the page, the `/Index` of the xref stream, the `/V`, `/R`, `/P` values of `/Encrypt`. The Python reads it without trouble; in the C++ port the conversion was undefined (chapter 13) |
+| `21a_inline_jpeg_id_crlf.pdf` | inline JPEG (`/F [/DCT]`), CR LF after `ID` (the logo of FastReport invoices, 10.19): the data starts with the beginning of the JPEG (`FF D8`), in both variants |
 
-- `make_samples.py` – a fájlok determinisztikus (újra)generálása, helyes xref-táblával (van benne egy kis LZW-kódoló is); új minta ide kerül. A titkosított minták (12a–12g) pypdf-fel készülnek, és csak akkor, ha hiányoznak (véletlen IV és só miatt nem determinisztikusak); pypdf nélkül a meglévő fájlok maradnak. A 17a és a 18a–18h kész fájlok (a nitropdf átnézéséből, a `samples/encrypted_aes.pdf` `/Encrypt` szótárából készültek), ezeket (és a 19a, 19b fájlokat) nem generálja újra.
-- `run_tests.py` – lefuttatja a mintákat (a fenti két `samples/`-beli fájlt, az `uri_js.pdf`-et és a `tnef_container.pdf`-et is) és a hozzájuk tartozó elvárásokat, valamint egységteszteket (lexer token a buffer végén, `counts_upto`, `rfind_xref`, `objs_tree`, `num`, `content_ops` az inline képekkel, a `/Crypt` szűrő kezelése, a `refval` ideje), és ha a `pdf2str` importálható, annak szövegét a 13-as és 14-es mintákon. Ha a `pdfdump` le van fordítva (`make`), a 15–21-es mintákat a C++ átiraton is ellenőrzi (13. fejezet). Jelenleg 112 ellenőrzés, a C++-éival 137 (ha a `pdfdump-asan` is le van fordítva, `make asan`, a 20-as mintákat a sanitizerek alatt is futtatja: 140). Kilépési kód 0, ha minden rendben; `-v` kapcsolóval a sikeres ellenőrzéseket is kiírja.
+- `make_samples.py` – deterministic (re)generation of the files, with a correct xref table (it includes a small LZW encoder too); new samples go here. The encrypted samples (12a–12g) are made with pypdf, and only if they are missing (they are not deterministic because of the random IV and salt); without pypdf the existing files stay. 17a and 18a–18h are ready-made files (from the review of nitropdf, built from the `/Encrypt` dictionary of `samples/encrypted_aes.pdf`); these (and the 19a, 19b files) are not regenerated.
+- `run_tests.py` – runs the samples (also the two `samples/` files above, `uri_js.pdf` and `tnef_container.pdf`) with their expectations, plus unit tests (lexer token at the end of the buffer, `counts_upto`, `rfind_xref`, `objs_tree`, `num`, `content_ops` with the inline images, the handling of the `/Crypt` filter, the timing of `refval`), and, if `pdf2str` can be imported, its text on the 13 and 14 samples. If `pdfdump` is built (`make`), it also checks the 15–21 samples on the C++ port (chapter 13). Currently 112 checks, 137 with those of the C++ (if `pdfdump-asan` is built as well, `make asan`, it also runs the 20 samples under the sanitizers: 140). Exit code 0 if everything is fine; with the `-v` switch it prints the passing checks too.
 
 ```bash
 python3 samples_new/run_tests.py -v
 ```
 
-Az eredeti (`d993039`) változaton a 10.1–10.7 javítások ellenőrzései közül 12 bukik, a jelenlegi változaton mind átmegy. A `samples/` tesztjei (`test_unit.py`, `test_samples.py`) a `samples/README.md` szerint futtathatók; a `pdfparse3.py` minden módosítása után mindhárom csomagot érdemes futtatni.
+On the original (`d993039`) version 12 of the checks of the 10.1–10.7 fixes fail; on the current version all of them pass. The tests of `samples/` (`test_unit.py`, `test_samples.py`) are run as described in `samples/README.md`; after any change to `pdfparse3.py` it is worth running all three suites.
 
-## 12. Tömeges vizsgálat: `pdfscan.py`
+## 12. Bulk scanning: `pdfscan.py`
 
-Sok (akár több százezer) PDF vizsgálata párhuzamosan, JSONL naplóval a későbbi elemzéshez (Python 3.8+, pypy3-mal kb. 5-ször gyorsabb):
+Scanning many (up to several hundred thousand) PDFs in parallel, with a JSONL log for later analysis (Python 3.8+, about 5 times faster with pypy3):
 
 ```
 pdfscan.py scan [-j N] [-o scan.jsonl.gz] [--files files.txt] [--resume] [--timeout 120] [--max-size 500] [--mode both|validate|content] [--all] [--follow-dirs] [--no-dedup] DIR|FILE ...
-pdfscan.py report scan.jsonl.gz ... [-n 5] [--list KATEGORIA] [--dedup]
+pdfscan.py report scan.jsonl.gz ... [-n 5] [--list CATEGORY] [--dedup]
 pdfscan.py pack files.txt ids.txt out.tgz
 pdfscan.py paths [-0] files.txt ids.txt
 ```
 
-- `scan`: fájlonként validate és content módban is (`--mode`), időkorláttal és méretkorláttal; a státusz `ok` / `notpdf` / `timeout` / `crash` / `toobig` / `readerror` / `duplicate`. Az azonos tartalmú (sha256) fájlokat alapból csak egyszer vizsgálja (megosztott `multiprocessing` Manager; ha az nem indul el, figyelmeztet, és deduplikáció nélkül folytatja). `--resume`: megszakadt futás folytatása; enélkül meglévő naplóba nem ír.
-- **Adatvédelem:** a napló **nem tartalmaz könyvtárútvonalat** (az ügyfél / projekt nem látszik), csak az útvonal sha256-jának elejét (`id`) és a fájlnevet. A teljes útvonal a `files.txt`-be kerül (`id <TAB> sha256 <TAB> útvonal`), ami a vizsgált gépen marad; a `.gitignore` kizárja a `files.txt`-t és a naplókat.
-- `report`: összesítés: státuszok, osztályok módonként (0 = hibátlan, 1–9 = figyelmeztetés, ≥10 = sérült, a `score()` szerint), a sérült fájlok a fő diagnózis szerint, a diagnózisok súly szerint, hibatípusok, leglassabb fájlok és kategóriánként példa-azonosítók. `--list KATEGORIA` (vagy `DAMAGED` / `WARNING`): az azonosítók soronként, a `pack`-nek átadható listaként.
-- **Szöveg (`pdf2str`):** content módban az első oldal szövegét is kinyeri (`--no-text`: kikapcsolva; ha a `pdf2str.py` nincs meg, magától kimarad), de a naplóba **csak a mérőszámai kerülnek** (`text: {chars, words, lines, time[, error]}`), maga a szöveg nem (személyes adat lehet). A `report` kiírja, hány fájlban van szöveg, a karakterszámok mediánját, a kinyerés kivételeit típus szerint és a leglassabb kinyeréseket; `--list NOTEXT` / `--list TEXTERROR`: a szöveg nélküli, ill. kivételt adó fájlok azonosítói.
-- `pack`: mintakéréshez a megadott azonosítójú fájlok becsomagolása **könyvtár nélkül**, `<id>_<név>` néven (a `tar -T` az útvonalakat is eltárolná). `paths`: az azonosítók → teljes útvonalak (csak a vizsgált gépen használandó).
+- `scan`: per file, in both validate and content mode (`--mode`), with a time limit and a size limit; the status is `ok` / `notpdf` / `timeout` / `crash` / `toobig` / `readerror` / `duplicate`. Files with identical content (sha256) are scanned only once by default (a shared `multiprocessing` Manager; if it cannot start, it warns and continues without deduplication). `--resume`: continue an interrupted run; without it, it does not write into an existing log.
+- **Privacy:** the log **contains no directory path** (the customer / project is not visible), only the beginning of the sha256 of the path (`id`) and the file name. The full path goes to `files.txt` (`id <TAB> sha256 <TAB> path`), which stays on the scanned machine; `.gitignore` excludes `files.txt` and the logs.
+- `report`: a summary: statuses, classes per mode (0 = clean, 1–9 = warning, ≥10 = damaged, according to `score()`), the damaged files by main diagnosis, the diagnoses by weight, error types, the slowest files and example ids per category. `--list CATEGORY` (or `DAMAGED` / `WARNING`): the ids one per line, as a list that can be passed to `pack`.
+- **Text (`pdf2str`):** in content mode it also extracts the text of the first page (`--no-text`: turned off; if `pdf2str.py` is not there, it is skipped automatically), but **only its metrics** go into the log (`text: {chars, words, lines, time[, error]}`), not the text itself (it may be personal data). `report` prints how many files have text, the median of the character counts, the exceptions of the extraction by type and the slowest extractions; `--list NOTEXT` / `--list TEXTERROR`: the ids of the files without text, and of those raising an exception.
+- `pack`: for requesting samples, packs the files with the given ids **without directories**, under the name `<id>_<name>` (`tar -T` would store the paths too). `paths`: ids → full paths (to be used only on the scanned machine).
 
-## 13. C++ átirat: `pdfparse3.cpp`
+## 13. C++ port: `pdfparse3.cpp`
 
-A `pdfparse3.cpp` / `pdfparse3.h` a `pdfparse3.py` **objektum-rétegének** átirata C++17-re, megjelenítőhöz: a [jpeg-nitro](https://github.com/gereoffy/jpeg-nitro) PDF-nézője épül rá (2026-11-ig ott volt, `src/nitropdf.cpp` néven; a commitjai az üzeneteikkel együtt átkerültek ide). Ugyanazt a hibatűrést hordozza, mint a Python változat (4–6. fejezet), de nem pontoz és nem diagnosztizál: csak megtalálja és kiadja az objektumokat.
+`pdfparse3.cpp` / `pdfparse3.h` is a port of the **object layer** of `pdfparse3.py` to C++17, for a viewer: the PDF viewer of [jpeg-nitro](https://github.com/gereoffy/jpeg-nitro) is built on it (until 2026-11 it lived there under the name `src/nitropdf.cpp`; its commits were moved here together with their messages). It carries the same fault tolerance as the Python variant (chapters 4–6), but it does not score or diagnose: it only finds and returns the objects.
 
-- **Amit tud:** a lexer (lezáratlan string, `#xx` névescape, páratlan hex nibble), az indirekt objektumok az xref szekciókból (tábla és stream, a `/Prev` / `/XRefStm` lánc, hibrid fájl) vagy, ha az xref hiányzik vagy rossz, a fájl végigolvasásával (javító mód), az object streamek, a stream-szűrők (Flate, LZW, ASCII85, ASCIIHex, RunLength, a PNG és TIFF predictorokkal; a képszűrőket a hívóra hagyja), a Standard security handler üres felhasználói jelszóval (RC4, AES-128, AES-256, a crypt filterek és a stream saját `/Crypt` szűrője), az oldalfa az öröklött attribútumokkal, és a content stream lexere (az inline képpel).
-- **Amit nem:** pontozás, sérülés-diagnózisok, JS / URI / csatolmány kinyerése, szövegkinyerés. Ezek a Python változat dolgai.
-- **Eltérés a működésben:** az objektumokat csak akkor olvassa be, amikor először kérik (`Doc::object`, `Doc::resolve`), és megtartja őket; a Python a `parse()` során az egész fájlt bejárja. Az értékek (`Val`) a dokumentum memóriájába mutatnak, másolás nélkül.
-- **Függőségek:** a C++17 standard könyvtár és a zlib. A hash-ek és a rejtjelek (MD5, SHA-256/384/512, RC4, AES-CBC) a `pdfcrypt.c` / `pdfcrypt.h` fájlban vannak (C99, `pc_` előtagú függvények), külső könyvtár nélkül.
+- **What it does:** the lexer (unterminated string, `#xx` name escape, odd hex nibble), the indirect objects from the xref sections (table and stream, the `/Prev` / `/XRefStm` chain, hybrid files) or, if the xref is missing or bad, by reading through the file (repair mode), the object streams, the stream filters (Flate, LZW, ASCII85, ASCIIHex, RunLength, with the PNG and TIFF predictors; the image filters are left to the caller), the Standard security handler with an empty user password (RC4, AES-128, AES-256, the crypt filters and the own `/Crypt` filter of a stream), the page tree with inherited attributes, and the lexer of the content stream (with the inline image).
+- **What it does not:** scoring, damage diagnoses, extraction of JS / URIs / attachments, text extraction. These belong to the Python variant.
+- **Difference in operation:** objects are read only when they are first requested (`Doc::object`, `Doc::resolve`), and are kept; the Python walks the whole file during `parse()`. The values (`Val`) point into the memory of the document, without copying.
+- **Dependencies:** the C++17 standard library and zlib. The hashes and the ciphers (MD5, SHA-256/384/512, RC4, AES-CBC) are in `pdfcrypt.c` / `pdfcrypt.h` (C99, functions with the `pc_` prefix), without an external library.
 
-A `pdfcrypt.c` Clanggal x86-64-en futásidőben választja az AES-NI-t, szoftveres fallbackkel; ehhez nem kell `-maes` vagy AVX2. ARM64-en a célprocesszor AES-támogatásával használja az ARM Crypto intrinsics függvényeit (pl. `-mcpu=apple-m1`, Linux/Windows alatt `-march=armv8-a+crypto`); alap `armv8-a` célra a szoftveres változat fordul. A `-DPC_AES_HARDWARE=0` mindkét platformon kizárja a hardveres backendet. A CBC egyblokkos ciklust használ, az API és a kulcskontextus változatlan. A hash-ek szoftveresek maradtak.
+With Clang on x86-64, `pdfcrypt.c` selects AES-NI at run time, with a software fallback; this needs neither `-maes` nor AVX2. On ARM64 it uses the ARM Crypto intrinsics when the target processor has AES support (e.g. `-mcpu=apple-m1`, or `-march=armv8-a+crypto` on Linux/Windows); for a plain `armv8-a` target the software variant is compiled. `-DPC_AES_HARDWARE=0` excludes the hardware backend on both platforms. CBC uses a one-block loop, and the API and the key context are unchanged. The hashes remained software.
 
-Az RC4 skaláris: 32 bites állapottáblát és osztás nélküli kulcsindexelést használ, a bájtonkénti ciklus pedig a cserélt értékeket regiszterben tartja az állapottábla újraolvasása helyett. Az MD5 64 lépését Clang teljesen kibontja, így a körfüggvények, indexek és forgatások fordításkor konstansok lesznek. Mindkét gyorsítás külön CPU-kiterjesztés nélkül működik x86-64-en és ARM64-en.
+RC4 is scalar: it uses a 32-bit state table and division-free key indexing, and the per-byte loop keeps the swapped values in registers instead of re-reading the state table. Clang fully unrolls the 64 steps of MD5, so the round functions, indices and rotations become compile-time constants. Both speed-ups work without any special CPU extension on x86-64 and ARM64.
 
-Az interfész a `pdfparse3.h`-ban (`namespace pdfparse3`): `Doc::open` (az adatot nem másolja), `object`, `resolve`, `get`, `stream`, `decode`, `root`, `pageCount`, `page`, `contents`, a `ContentLexer`, és a tesztekhez az `objectIds`, `repaired`, `crypt`, `notes`.
+The interface is in `pdfparse3.h` (`namespace pdfparse3`): `Doc::open` (it does not copy the data), `object`, `resolve`, `get`, `stream`, `decode`, `root`, `pageCount`, `page`, `contents`, the `ContentLexer`, and for the tests `objectIds`, `repaired`, `crypt`, `notes`.
 
-**Fordítás és tesztek** (`Makefile`):
+**Building and tests** (`Makefile`):
 
 ```bash
-make            # pdfdump: a pdfparse3.cpp képe egy PDF-ről (minden obj kanonikusan kiírva, a streamek kibontott mérete és MD5-je, az oldalak)
-make asan       # pdfdump-asan: ugyanez AddressSanitizer / UBSan alatt
-make compare    # pdfdump a pdfdump.py (pdfparse3.py) ellen a samples/ és samples_new/ fájljain, a különbségek az OUT könyvtárba
-make test       # samples_new/run_tests.py, a C++ ellenőrzésekkel együtt
-make test-crypt # AES-CBC, RC4 és MD5 tesztvektorok, natív és szoftveres AES-backend
+make            # pdfdump: the view pdfparse3.cpp has of a PDF (every object printed canonically, the decoded size and MD5 of the streams, the pages)
+make asan       # pdfdump-asan: the same under AddressSanitizer / UBSan
+make compare    # pdfdump against pdfdump.py (pdfparse3.py) on the files of samples/ and samples_new/, the differences go to the OUT directory
+make test       # samples_new/run_tests.py, including the C++ checks
+make test-crypt # AES-CBC, RC4 and MD5 test vectors, native and software AES backend
 ```
 
-A `pdfdump.py` a Python változat képét írja ki ugyanabban a formátumban, a `pdfcompare.py` fájlonként összeveti a kettőt (hiányzó obj-ek, eltérő értékek és streamek, az oldalak operátorszáma és inline képeik adata: `inline=darab:byte:MD5`). A két változat a repó 118 mintájából 116-on azonos eredményt ad; a két ismert eltérés szándékos: a `nullrun_values.pdf`-ben a Python a hosszú `null` sorozatot átugorja (4. fejezet), a C++ megtartja, a `xrefstm_corrupt.pdf`-ben pedig a C++ javító módja megtalálja azt az oldal-objektumot, amit a Python nullnak ad.
+`pdfdump.py` prints the view of the Python variant in the same format, and `pdfcompare.py` compares the two file by file (missing objects, differing values and streams, the operator count of the pages and the data of their inline images: `inline=count:bytes:MD5`). The two variants give identical results on 116 of the 118 samples of the repository; the two known differences are intentional: in `nullrun_values.pdf` the Python skips the long `null` run (chapter 4) while the C++ keeps it, and in `xrefstm_corrupt.pdf` the repair mode of the C++ finds the page object that the Python returns as null.
 
-**A C++ átirat saját hibái** (mind javítva, a commitjaik `nitropdf:` kezdetűek; a minták a `samples_new/` 15–20-as fájljai, a `run_tests.py` `cpp` ellenőrzései):
+**The own bugs of the C++ port** (all fixed, their commits start with `nitropdf:`; the samples are the 15–20 files of `samples_new/`, the `cpp` checks of `run_tests.py`):
 
-| Hiba | Minta |
+| Bug | Sample |
 |---|---|
-| a streamek vektora a `decode()` közben nőtt, a hivatkozás felszabadított memóriába mutatott (use after free) | `15a` |
-| a mélységkorlát csak visszafelé számított: 100 000 egymásba ágyazott tömb veremtúlcsordulás | `15b`, `15c` |
-| a javító mód visszatekerte az arénát, amibe közben egy objektum gyorsítótárazva lett | `15d`, `15e` |
-| object streamek láncán a betöltés korlát nélkül rekurzált | `15f` |
-| hibrid xref: a tábla szabad bejegyzése elrejtette az `/XRefStm` szerinti objektumot | `19a`, `19b` |
-| a fájl számai sima casttal lettek egészek: az egésznél nagyobb értéknél ez definiálatlan, és x86-on mást ad, mint ARM-on (egy 41 jegyű `/Rotate` 270, illetve 90 fok). Most `toInt`: a típus határán megáll, mindenhol 90 | `20a`–`20c` |
+| the vector of streams grew during `decode()`, and the reference pointed into freed memory (use after free) | `15a` |
+| the depth limit only counted on the way back: 100,000 nested arrays caused a stack overflow | `15b`, `15c` |
+| repair mode rewound the arena into which an object had been cached in the meantime | `15d`, `15e` |
+| loading recursed without a limit along a chain of object streams | `15f` |
+| hybrid xref: a free entry of the table hid the object given by `/XRefStm` | `19a`, `19b` |
+| the numbers of the file became integers with a plain cast: for a value larger than an integer this is undefined, and gives a different result on x86 than on ARM (a 41-digit `/Rotate` is 270 or 90 degrees). Now `toInt`: it stops at the limit of the type, 90 everywhere | `20a`–`20c` |
 
-A többi javítása (`/Length` nélküli rövid stream, inline kép, crypt filterek) a Python változatban is megvolt hibaként, azok a 10.13–10.16 és a 10.19 pontban szerepelnek. Új hibánál mindkét változatot érdemes megnézni, és a mintát a `samples_new/`-ba tenni: a `run_tests.py` mindkettőn lefuttatja.
-
+Its other fixes (short stream without `/Length`, inline image, crypt filters) were bugs in the Python variant as well; those are listed in 10.13–10.16 and 10.19. For a new bug it is worth looking at both variants and putting the sample into `samples_new/`: `run_tests.py` runs it on both.
