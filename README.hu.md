@@ -16,7 +16,7 @@ A `pdfparse3.py` egy **megengedő PDF-elemző**, amelyre három feladat épül:
 2. **Konzisztencia-ellenőrzés** (validálás): a szintaktikai, tömörítési és kereszthivatkozási (xref) hibák felderítése, és a **sérülés** (csonka fájl, adatvesztés, sorvége-konverzió, sérült tömörített adat) megkülönböztetése az író programok ártalmatlan szabálytalanságaitól, egy kalibrált pontszámmal (2.4–2.5).
 3. **Szövegkinyerés** (`pdf2str.py`, 4.5): az első oldal(ak) szövege, pl. szöveg alapú spamszűréshez, a parser objektum-elérésére (4.4) építve.
 
-Ez a parser nem PDF-megjelenítő: fontokat, képeket nem rajzol, az oldalak tartalmát csak a szövegkinyerés olvassa. Ami érdekli, az a fájl szerkezete és a benne rejtett aktív tartalom. Az alapelv: *amit csak tud, feldolgoz; a hibákat nem kivételként dobja, hanem megszámolja*. Ezért a hibás, csonka, sérült fájlokon is végigfut, és lehetőleg egyetlen, jól megnevezett hibát ad egy jelenségre (nem százat egy rossz xref-tábla minden sorára).
+Ez a parser nem PDF-megjelenítő: fontokat, képeket nem rajzol, az oldalak tartalmát csak a szövegkinyerés olvassa. A megjelenítés azonban megoldható vele: a parser C++ változatára (13. fejezet) épül a nitroview PDF-megjelenítője (`nitropdf.cpp`), amely egy másik repóban található: [jpeg-nitro](https://github.com/gereoffy/jpeg-nitro). Ami érdekli, az a fájl szerkezete és a benne rejtett aktív tartalom. Az alapelv: *amit csak tud, feldolgoz; a hibákat nem kivételként dobja, hanem megszámolja*. Ezért a hibás, csonka, sérült fájlokon is végigfut, és lehetőleg egyetlen, jól megnevezett hibát ad egy jelenségre (nem százat egy rossz xref-tábla minden sorára).
 
 ## 2. Használat
 
