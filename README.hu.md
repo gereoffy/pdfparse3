@@ -67,7 +67,7 @@ Szövegkinyerés parancssorból: `pdf2str.py fájl.pdf ...` (4.5); sok fájl pá
 | Név | Tartalom |
 |---|---|
 | `pdfstream.js` | JavaScript: `/JS` string vagy stream, illetve HTML `<script>` blokk |
-| `pdfstream.dat` vagy a csatolmány fájlneve | `/EmbeddedFile` stream kibontott adata (titkosított PDF-nél visszafejtve, ha üres felhasználói jelszóval lehet; különben nyersen) |
+| `pdfstream.dat` vagy a csatolmány fájlneve | csatolmány kibontott adata: `/EmbeddedFile` stream, vagy egy Filespec `/EF`-je által hivatkozott stream (titkosított PDF-nél visszafejtve, ha üres felhasználói jelszóval lehet; különben nyersen) |
 | `pdfstream.html` | a `%PDF` fejléc előtti vagy a `%%EOF` utáni HTML |
 | `pdfstream.launch` | Launch action célja: a `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` értékek szóközzel összefűzve (beágyazott Filespec-nél az ismétlődő kulcs csak egyszer: `/F javascript:void(0)`) |
 | `pdfstream.urls` | az URI action-ök céljai (közvetlen string vagy hivatkozott string obj, objstm-ben is), soronként egy, ismétlés nélkül, egy tételben; a `javascript:` URI-k nélkül (azok a `pdfstream.uri.js`-ben) |
@@ -140,7 +140,7 @@ verify_xref_stm   – a bináris xref szerinti objstm-tagság ellenőrzése
 resolve_js        – "/JS 12 0 R" hivatkozások feloldása
 resolve_launch    – Launch /F hivatkozások feloldása
 resolve_urls      – URI action-ök: pdfstream.urls, a javascript: URI-k pdfstream.uri.js
-name_files        – a csatolmányok neve a Filespec /EF hivatkozásai szerint
+name_files        – csatolmányok a Filespec /EF hivatkozásai szerint: a nevük, és a /Type /EmbeddedFile nélküli streamek
 TRANSFER (eol)    – ha az eol_repair javított, az üzenet a hibalista elejére (5)
 check_transfer    – sorvége-konverzió (LF↔CRLF) felismerése
 check_gap         – hiányzó/beszúrt byte-ok egy stream belsejében (ha nincs TRANSFER)
@@ -190,6 +190,7 @@ Fontos részletek:
 - `objs_value(objs, name)`: az első `name` kulcs utáni érték listaként (tömb esetén annak elemei). Nem ismeri a beágyazás mélységét: az első előfordulást veszi.
 - `objs_dict(objs, i)`: az `objs[i]`-nél kezdődő `<< >>` **legfelső szintjének** kulcs–érték párjai. Beágyazott dict/tömb értéke `None`, a hivatkozás `('R', oid)`.
 - `top_dict(objs)`: az obj törzsének dict-je, ha az `N G obj <<` alakú.
+- `dicts_with(objs, key)`: a tokenlista összes olyan dict-je, bármilyen mélyen beágyazva, amelyben szerepel a `key` kulcs (pl. `/EF`). Mint az `objs_dict`, de a beágyazott dict értéke is dict (a tömbé `None`); egy menetben, rekurzió és mélységkorlát nélkül.
 - `objs_decodeparms(objs)`: a `/DecodeParms` (vagy `/DP`) dict; tömb esetén a predictort tartalmazót, különben az elsőt.
 
 ### 4.4 Objektum-elérés a feldolgozás után és a content stream (a szövegkinyerő modulhoz)
@@ -290,7 +291,7 @@ Minden bejegyzésre megnézi, hogy az offseten (max. 4 whitespace-t megengedve) 
 
 ### 7.1 `parse_stream`
 
-Minden streamet kibont (a tömörítési hibák miatt), kivéve a vissza nem fejthető titkosított fájlokat és az xref streameket (azokat a `parse_xref` már ellenőrizte). A dekódolási hiba `STREAM: decoding error in obj #N` hiba, a megjegyzés csak kiírás. `/EmbeddedFile` → `content` (először `pdfstream.dat` néven; a stream obj-száma a `filestreams` térképbe kerül, a végleges nevet a `name_files` adja a feldolgozás végén); `/ObjStm` → `parse_objstm`. Előtte `check_stream_length` a sorvége-statisztikához.
+Minden streamet kibont (a tömörítési hibák miatt), kivéve a vissza nem fejthető titkosított fájlokat és az xref streameket (azokat a `parse_xref` már ellenőrizte). A dekódolási hiba `STREAM: decoding error in obj #N` hiba, a megjegyzés csak kiírás. `/EmbeddedFile` → `content` (először `pdfstream.dat` néven; a stream obj-száma a `filestreams` térképbe kerül, a végleges nevet a `name_files` adja a feldolgozás végén, és az e `/Type` nélküli csatolmányokat is az veszi ki: 7.3); `/ObjStm` → `parse_objstm`. Előtte `check_stream_length` a sorvége-statisztikához.
 
 ### 7.2 Objektum-streamek (`parse_objstm`)
 
@@ -302,7 +303,7 @@ Egy obj token-listáján:
 
 - **string-obj**: ha az obj törzse egy string, `strobjs[oid]` (a `/JS 12 0 R` és Launch feloldáshoz); `http`/`script` tartalmút kiír;
 - **`/URI`**: a célt (string) gyűjti (`urls`), a hivatkozott string obj-t (`/URI 30 0 R`) a végén oldja fel (`resolve_urls`); ebből lesz a `pdfstream.urls` és a `javascript:` URI-kból a `pdfstream.uri.js`;
-- **Filespec** (`/Type /Filespec` vagy `/UF`): a neveit `fsobjs`-be teszi. Ha van `/Type /Filespec`-je (ehhez a `/UF` magában nem elég), az `/EF << /F 3 0 R /UF 3 0 R >>` által hivatkozott stream obj-számaihoz rendeli a fájlnevet is (`efnames`; a későbbi Filespec győz). Ha az `/EF` maga is hivatkozás (`/EF 39 0 R`, külön objektumban álló `<< /F 47 0 R >>` dict), a nevet `efrefs`-be teszi, az ilyen, csak `/F` `/UF` `/DOS` `/Mac` `/Unix` kulcsú dict-eket pedig `efdicts`-be. A feldolgozás végén a `name_files` először az `efrefs`→`efdicts` láncot oldja fel, majd ezzel nevezi el a `/EmbeddedFile` tartalmakat; a Filespec nélküli (vagy `/Type` nélküli Filespechez tartozó) stream `pdfstream.dat` marad;
+- **Filespec**: a `/Type /Filespec`-es vagy `/UF`-es objektum nevei a `fsobjs`-be kerülnek (a Launch actionökhöz). A csatolmányt az `/EF` kulcs jelzi, nem a `/Type`: minden `/EF`-es dict, a más objektumba beágyazott is (annotáció `/FS`-e, `/EmbeddedFiles` névfa), a `filespecs` listába kerül (`dicts_with`). A feldolgozás végén a `name_files` feloldja az `/EF << /F 3 0 R /UF 3 0 R >>` (vagy az `/EF 39 0 R` külön dict-jének) `/F` `/UF` `/DOS` `/Mac` `/Unix` hivatkozásait, és ezek a streamek megkapják a fájlnevet (a `/UF`, `/F`, `/Unix`, `/Mac`, `/DOS` közül az első használhatót, ami hivatkozás is lehet); a későbbi Filespec győz. Ha egy ilyen streamen nincs `/Type /EmbeddedFile`, a `parse_stream` nem ismerte fel: a tartalmát itt veszi ki (10.20). A Filespec vagy név nélküli csatolmány `pdfstream.dat` marad;
 - **`/JS`**: minden előfordulás; string → azonnal `pdfstream.js`, hivatkozás → `jsrefs`, a végén `resolve_js` oldja fel (string-obj vagy stream);
 - **`/S /Launch`**: az egész action dict-et bejárja, a `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` értékeket összefűzi; a hivatkozott `/F`-et a végén `resolve_launch` oldja fel (Filespec nevei, string-obj, vagy az obj összes stringje);
 - **oldalak**: `/Type /Page` számlálás, `/Type /Pages /Count` maximuma; `/Type /Catalog` → `catalog` (a 4.4 szerinti eléréshez, ha a trailer `/Root`-ja nem használható).
@@ -345,7 +346,6 @@ A fordított irány (`LF -> CRLF`) szöveges módú átvitel nyoma (ASCII módú
 
 ## 9. Ismert tervezési korlátok
 
-- Egy csatolmány csak olyan Filespecből kap nevet, amelyben van `/Type /Filespec`; `/Type` nélkül `pdfstream.dat` marad (7.3).
 - A hivatkozott `/Length` feloldása a fájlban levő `N G obj <szám> endobj` alakú objektumra épül; ha a hossz-objektum egy object streamben van, nem találja meg, és az `endstream` keresése dönt (mint régen). Kivétel az a stream, amelyben az `endstream`-ig (a sorvéggel együtt) csak 1–2 byte van, és a feloldhatatlan `/Length` az 1-es objektumra hivatkozik (1 byte-nál a 2-esre is): ennek az adata hibaüzenet nélkül elvész.
 - Titkosított PDF-et csak üres felhasználói jelszóval fejt vissza (a felhasználói jelszavast nem); a `/Encrypt` csak a trailerből derül ki, a `scan_objs` közben talált `trailer`-ből nem; közvetlen (nem hivatkozott) `/Encrypt` szótár esetén a fájlt nem fejti vissza.
 - A csonkolt LZW stream csak a hosszából ismerhető fel: az LZW-ben nincs záró blokk vagy ellenőrzőösszeg, ezért a hiányzó EOD kód megjegyzés, ha a `/Length` biztosan megadja a stream végét, és hiba, ha nem (10.9). Egy `/Length`-hez igazított, de csonka LZW adat (pl. `samples/lzw_trunc.pdf`) így nem hiba. A Flate-nél a hiányzó záró blokk hiba, kivéve, ha az adat sync flush-sel (`00 00 FF FF`) végződik: az csak megjegyzés (5.1).
@@ -399,7 +399,7 @@ A megvalósított javítás: a `PDFParser.resolve_length` az `obj_starts()` gyor
 
 ### 10.4 Csatolmány-nevek sorrend alapján párosulnak – `analyze_obj`, 1470–1477. sor és `parse_stream`, 1216–1218. sor (javítva)
 
-> **Javítva**: commit `51c9808` (`efnames`, `filestreams`, `name_files`; a `streamname` megszűnt), kiegészítve a hivatkozott `/EF 39 0 R` alakkal (`efrefs`, `efdicts`), amelyet a privát minták összehasonlító futása hozott elő. Teszt: `samples_new/04a_...`, `04b_...`, `04c_...`.
+> **Javítva**: commit `51c9808` (`efnames`, `filestreams`, `name_files`; a `streamname` megszűnt), kiegészítve a hivatkozott `/EF 39 0 R` alakkal (`efrefs`, `efdicts`), amelyet a privát minták összehasonlító futása hozott elő. Teszt: `samples_new/04a_...`, `04b_...`, `04c_...`. Az `efnames`, `efrefs`, `efdicts` térképek helyett azóta a `filespecs` lista van (10.20).
 
 A Filespec neve a `streamname` változóba kerül, és a **következő** `/EmbeddedFile` kapja meg; utólag csak az utolsó `pdfstream.dat` nevezhető át. Két Filespec, majd két stream sorrendnél az első stream a második nevét kapja, a második névtelen marad. A kód a `/EF << /F 3 0 R >>` hivatkozást (amely egyértelműen összeköti a kettőt) nem használja. A szerző maga is jelzi ("hu de gany").
 
@@ -518,6 +518,14 @@ Az `ID` után egy whitespace byte-ot léptünk át. A FastReport (számlázópro
 
 A C++ átiratban ugyanez a hiba megvolt, ott is javítva.
 
+### 10.20 Csatolmányok: `/Type` nélküli vagy beágyazott Filespecnél a név, `/Type /EmbeddedFile` nélkül a tartalom is elveszett – `analyze_obj`, `parse_stream`, `name_files` (javítva)
+
+> **Javítva**: commit `e7be773` (`dicts_with`, `filespecs`, `name_files`). Teszt: `samples_new/22a_...`, `22b_...`, `22c_...` és a `run_tests.py` `22` és `dicts_with` ellenőrzései.
+
+A dokumentáció és a kód összevetésekor derült ki; az eredeti változatban is megvolt. A csatolmányokat csak a `/Type` kulcsok alapján ismertük fel. A Filespecnek önálló, `/Type /Filespec`-es objektumnak kellett lennie: `/Type` nélkül, `/Type /F`-fel, vagy egy annotáció `/FS`-ébe, ill. az `/EmbeddedFiles` névfába ágyazva a csatolmány `pdfstream.dat` maradt, így a kiterjesztést néző szűrő nem látta, hogy az pl. egy `.exe`. A streamen `/Type /EmbeddedFile`-nak kellett lennie, pedig ez a kulcs ott elhagyható: nélküle a csatolmány tartalma egyáltalán nem került ki, és hibaüzenet sem volt.
+
+A megvalósított javítás: az `/EF` kulcs dönt. Minden dict, amelyben van ilyen, Filespec, bármilyen mélyen beágyazva, és amelyik streamre az `/EF`-je hivatkozik, az csatolmány. Mindkettőt a feldolgozás végén oldjuk fel (`name_files`), mert a stream megelőzheti a Filespecet. Felhasználói jelszót kérő fájlnál az ilyen stream is nyersen kerül ki, mint a többi csatolmány. Ha egy objektum utolsó változata már nem `/EmbeddedFile`, a nevet az utolsó változat kapja, nem a korábbi. A C++ átiratot nem érinti: az nem nyer ki csatolmányt.
+
 ## 11. Tesztek (`samples_new/`, `samples/`)
 
 A `samples/` könyvtárban a szintetikus minták (`samples/*.pdf`), a generátoruk (`gen_samples.py`) és a tesztjeik: `test_samples.py` (a minták elvárt eredményei, a `pdf2str` szövege is) és `test_unit.py` (lexer, dekóderek, AES / RC4 tesztvektorok, objektum-elérés, `pdf2str` robusztusság). Leírás és futtatás: `samples/README.md`. A minták bájtra reprodukálhatók (`python3 samples/gen_samples.py` után a `git status` nem mutat változást).
@@ -554,9 +562,10 @@ A `samples_new/` könyvtár a 10. fejezet javításainak, a titkosításnak, az 
 | `19a_hybrid_xrefstm_hidden_object.pdf`, `19b_hybrid_xrefstm_newer_revision.pdf` | hibrid xref: a 3-as obj egy object streamben van, az xref táblában szabad (`f`), a tábla `/XRefStm`-je adja meg. 19a: a rejtett obj megvan; 19b: egy újabb szekció (incremental update) felülírja. (A C++ átirat hibája volt, 13. fejezet; a Python mindig jól olvasta) |
 | `20a_rotate_beyond_int.pdf`, `20b_xrefstm_index_beyond_int.pdf`, `20c_encrypt_v_beyond_int.pdf` | egésznél nagyobb szám (41 jegy) ott, ahol egész kell: a lap `/Rotate`-je, az xref stream `/Index`-e, az `/Encrypt` `/V`, `/R`, `/P` értéke. A Python gond nélkül olvassa; a C++ átiratban az átalakítás definiálatlan volt (13. fejezet) |
 | `21a_inline_jpeg_id_crlf.pdf` | inline JPEG (`/F [/DCT]`), az `ID` után CR LF (a FastReport számláinak logója, 10.19): az adat a JPEG elejével (`FF D8`) kezdődik, mindkét változatban |
+| `22a_filespec_no_type.pdf`, `22b_filespec_inline.pdf`, `22c_embedded_stream_no_type.pdf` | csatolmányok, amelyeket csak a Filespec `/EF`-je jelez (10.20): Filespec `/Type` nélkül, `/Type /F`-fel, hivatkozott névvel; annotációba és névfába ágyazott Filespec; `/Type /EmbeddedFile` nélküli streamek (a Filespec előtt és után, Flate, hivatkozott `/EF`, név nélkül). Content módban az adat a helyes névvel, validate módban ugyanazok a nevek |
 
 - `make_samples.py` – a fájlok determinisztikus (újra)generálása, helyes xref-táblával (van benne egy kis LZW-kódoló is); új minta ide kerül. A titkosított minták (12a–12g) pypdf-fel készülnek, és csak akkor, ha hiányoznak (véletlen IV és só miatt nem determinisztikusak); pypdf nélkül a meglévő fájlok maradnak. A 17a és a 18a–18h kész fájlok (a C++ átirat átnézéséből, a `samples/encrypted_aes.pdf` `/Encrypt` szótárából készültek), ezeket (és a 19a, 19b fájlokat) nem generálja újra.
-- `run_tests.py` – lefuttatja a mintákat (a fenti két `samples/`-beli fájlt, az `uri_js.pdf`-et és a `tnef_container.pdf`-et is) és a hozzájuk tartozó elvárásokat, valamint egységteszteket (lexer token a buffer végén, `counts_upto`, `rfind_xref`, `objs_tree`, `num`, `content_ops` az inline képekkel, a `/Crypt` szűrő kezelése, a `refval` ideje), és ha a `pdf2str` importálható, annak szövegét a 13-as és 14-es mintákon. Ha a `pdfdump` le van fordítva (`make`), a 15–21-es mintákat a C++ átiraton is ellenőrzi (13. fejezet). Jelenleg 112 ellenőrzés, a C++-éival 137 (ha a `pdfdump-asan` is le van fordítva, `make asan`, a 20-as mintákat a sanitizerek alatt is futtatja: 140). Kilépési kód 0, ha minden rendben; `-v` kapcsolóval a sikeres ellenőrzéseket is kiírja.
+- `run_tests.py` – lefuttatja a mintákat (a fenti két `samples/`-beli fájlt, az `uri_js.pdf`-et és a `tnef_container.pdf`-et is) és a hozzájuk tartozó elvárásokat, valamint egységteszteket (lexer token a buffer végén, `counts_upto`, `rfind_xref`, `objs_tree`, `num`, `dicts_with`, `content_ops` az inline képekkel, a `/Crypt` szűrő kezelése, a `refval` ideje), és ha a `pdf2str` importálható, annak szövegét a 13-as és 14-es mintákon. Ha a `pdfdump` le van fordítva (`make`), a 15–21-es mintákat a C++ átiraton is ellenőrzi (13. fejezet). Jelenleg 126 ellenőrzés, a C++-éival 151 (ha a `pdfdump-asan` is le van fordítva, `make asan`, a 20-as mintákat a sanitizerek alatt is futtatja: 154). Kilépési kód 0, ha minden rendben; `-v` kapcsolóval a sikeres ellenőrzéseket is kiírja.
 
 ```bash
 python3 samples_new/run_tests.py -v
@@ -609,7 +618,7 @@ make test       # make test-crypt, majd samples_new/run_tests.py, a C++ ellenőr
 make test-crypt # AES-CBC, RC4 és MD5 tesztvektorok, natív és szoftveres AES-backend
 ```
 
-A `pdfdump.py` a Python változat képét írja ki ugyanabban a formátumban, a `pdfcompare.py` fájlonként összeveti a kettőt (hiányzó obj-ek, eltérő értékek és streamek, az oldalak operátorszáma és inline képeik adata: `inline=darab:byte:MD5`). A két változat a repó 124 mintájából 122-n azonos eredményt ad; a két ismert eltérés szándékos: a `nullrun_values.pdf`-ben a Python a hosszú `null` sorozatot átugorja (4. fejezet), a C++ megtartja, a `xrefstm_corrupt.pdf`-ben pedig a C++ javító módja megtalálja azt az oldal-objektumot, amit a Python nullnak ad.
+A `pdfdump.py` a Python változat képét írja ki ugyanabban a formátumban, a `pdfcompare.py` fájlonként összeveti a kettőt (hiányzó obj-ek, eltérő értékek és streamek, az oldalak operátorszáma és inline képeik adata: `inline=darab:byte:MD5`). A két változat a repó 127 mintájából 125-ön azonos eredményt ad; a két ismert eltérés szándékos: a `nullrun_values.pdf`-ben a Python a hosszú `null` sorozatot átugorja (4. fejezet), a C++ megtartja, a `xrefstm_corrupt.pdf`-ben pedig a C++ javító módja megtalálja azt az oldal-objektumot, amit a Python nullnak ad.
 
 **A C++ átirat saját hibái** (mind javítva; a commitjaik `nitropdf:` kezdetűek, a `20a`–`20c` javításáé, `8b28667`, `pdfparse3.cpp:`; a minták a `samples_new/` 15–20-as fájljai, a `run_tests.py` `cpp` ellenőrzései):
 

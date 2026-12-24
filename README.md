@@ -67,7 +67,7 @@ Text extraction from the command line: `pdf2str.py file.pdf ...` (4.5); scanning
 | Name | Content |
 |---|---|
 | `pdfstream.js` | JavaScript: a `/JS` string or stream, or an HTML `<script>` block |
-| `pdfstream.dat` or the file name of the attachment | the decoded data of an `/EmbeddedFile` stream (decrypted for an encrypted PDF if that is possible with an empty user password; raw otherwise) |
+| `pdfstream.dat` or the file name of the attachment | the decoded data of an attachment: an `/EmbeddedFile` stream, or a stream referenced by the `/EF` of a Filespec (decrypted for an encrypted PDF if that is possible with an empty user password; raw otherwise) |
 | `pdfstream.html` | HTML before the `%PDF` header or after `%%EOF` |
 | `pdfstream.launch` | the target of a Launch action: the `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` values joined with spaces (for a nested Filespec the repeated key appears only once: `/F javascript:void(0)`) |
 | `pdfstream.urls` | the targets of URI actions (a direct string or a referenced string object, also inside an objstm), one per line, without repetition, in a single item; without the `javascript:` URIs (those go to `pdfstream.uri.js`) |
@@ -142,7 +142,7 @@ verify_xref_stm   – check objstm membership as stated by the binary xref
 resolve_js        – resolve "/JS 12 0 R" references
 resolve_launch    – resolve Launch /F references
 resolve_urls      – URI actions: pdfstream.urls, the javascript: URIs to pdfstream.uri.js
-name_files        – attachment names from the /EF references of the Filespecs
+name_files        – attachments from the /EF references of the Filespecs: names, and streams without /Type /EmbeddedFile
 TRANSFER (eol)    – if eol_repair repaired the file, the message goes to the front of the error list (5)
 check_transfer    – detect line-ending conversion (LF↔CRLF)
 check_gap         – bytes missing / inserted inside a stream (if there is no TRANSFER)
@@ -192,6 +192,7 @@ Important details:
 - `objs_value(objs, name)`: the value after the first `name` key, as a list (for an array, its elements). It does not know the nesting depth: it takes the first occurrence.
 - `objs_dict(objs, i)`: the key–value pairs of the **top level** of the `<< >>` starting at `objs[i]`. The value of a nested dict/array is `None`, a reference is `('R', oid)`.
 - `top_dict(objs)`: the dict of the object body, if it has the form `N G obj <<`.
+- `dicts_with(objs, key)`: every dict of the token list, at any nesting depth, that contains the `key` key (e.g. `/EF`). Like `objs_dict`, but the value of a nested dict is a dict too (that of an array is `None`); one pass, without recursion or a depth limit.
 - `objs_decodeparms(objs)`: the `/DecodeParms` (or `/DP`) dict; for an array, the one containing the predictor, otherwise the first.
 
 ### 4.4 Object access after parsing, and content streams (for the text extraction module)
@@ -292,7 +293,7 @@ For every entry it checks whether there really is an `N G obj` at the offset (al
 
 ### 7.1 `parse_stream`
 
-It decodes every stream (for the sake of compression errors), except in encrypted files that cannot be decrypted and except xref streams (those have already been checked by `parse_xref`). A decoding error is a `STREAM: decoding error in obj #N` error, a note is only printed. `/EmbeddedFile` → `content` (first under the name `pdfstream.dat`; the object number of the stream goes to the `filestreams` map, and the final name is given by `name_files` at the end of processing); `/ObjStm` → `parse_objstm`. Before that, `check_stream_length` for the line-ending statistics.
+It decodes every stream (for the sake of compression errors), except in encrypted files that cannot be decrypted and except xref streams (those have already been checked by `parse_xref`). A decoding error is a `STREAM: decoding error in obj #N` error, a note is only printed. `/EmbeddedFile` → `content` (first under the name `pdfstream.dat`; the object number of the stream goes to the `filestreams` map, and the final name is given by `name_files` at the end of processing, which also extracts the attachments without this `/Type`: 7.3); `/ObjStm` → `parse_objstm`. Before that, `check_stream_length` for the line-ending statistics.
 
 ### 7.2 Object streams (`parse_objstm`)
 
@@ -304,7 +305,7 @@ On the token list of one object:
 
 - **string object**: if the body of the object is a string, `strobjs[oid]` (for resolving `/JS 12 0 R` and Launch); those containing `http`/`script` are printed;
 - **`/URI`**: collects the target (string) (`urls`), and resolves a referenced string object (`/URI 30 0 R`) at the end (`resolve_urls`); this produces `pdfstream.urls`, and `pdfstream.uri.js` from the `javascript:` URIs;
-- **Filespec** (`/Type /Filespec` or `/UF`): puts its names into `fsobjs`. If it has `/Type /Filespec` (a `/UF` alone is not enough for this), it also assigns the file name to the stream object numbers referenced by `/EF << /F 3 0 R /UF 3 0 R >>` (`efnames`; a later Filespec wins). If `/EF` itself is a reference (`/EF 39 0 R`, a `<< /F 47 0 R >>` dict in a separate object), the name goes to `efrefs`, and such dicts with only `/F` `/UF` `/DOS` `/Mac` `/Unix` keys go to `efdicts`. At the end of processing `name_files` first resolves the `efrefs`→`efdicts` chain and then names the `/EmbeddedFile` contents with it; a stream without a Filespec (or with one that has no `/Type`) stays `pdfstream.dat`;
+- **Filespec**: the names of an object with `/Type /Filespec` or `/UF` go into `fsobjs` (for the Launch actions). An attachment is marked by the `/EF` key, not by the `/Type`: every dict with an `/EF`, also one nested in another object (the `/FS` of an annotation, the `/EmbeddedFiles` name tree), goes to the `filespecs` list (`dicts_with`). At the end of processing `name_files` resolves the `/F` `/UF` `/DOS` `/Mac` `/Unix` references in `/EF << /F 3 0 R /UF 3 0 R >>` (or in the separate dict of `/EF 39 0 R`), and gives the file name (the first usable one of `/UF`, `/F`, `/Unix`, `/Mac`, `/DOS`, which may be a reference too) to these streams; a later Filespec wins. If such a stream has no `/Type /EmbeddedFile`, `parse_stream` did not recognise it: its content is extracted here (10.20). An attachment without a Filespec or without a name stays `pdfstream.dat`;
 - **`/JS`**: every occurrence; a string → `pdfstream.js` immediately, a reference → `jsrefs`, resolved at the end by `resolve_js` (string object or stream);
 - **`/S /Launch`**: walks the whole action dict and joins the `/F`, `/Win`, `/Unix`, `/Mac`, `/P`, `/D`, `/O` values; a referenced `/F` is resolved at the end by `resolve_launch` (the names of the Filespec, a string object, or all strings of the object);
 - **pages**: counts `/Type /Page`, takes the maximum of `/Type /Pages /Count`; `/Type /Catalog` → `catalog` (for the access described in 4.4, if the `/Root` of the trailer is not usable).
@@ -347,7 +348,6 @@ The opposite direction (`LF -> CRLF`) is the trace of a text-mode transfer (ASCI
 
 ## 9. Known design limitations
 
-- An attachment gets its name only from a Filespec that has `/Type /Filespec`; without `/Type` it stays `pdfstream.dat` (7.3).
 - Resolving a referenced `/Length` relies on an object of the form `N G obj <number> endobj` in the file; if the length object is in an object stream, it is not found, and the search for `endstream` decides (as before). An exception is a stream with only 1–2 bytes before `endstream` (the line ending included) whose unresolvable `/Length` refers to object 1 (for 1 byte, also object 2): its data is lost, without an error.
 - An encrypted PDF is decrypted only with an empty user password (one with a user password is not); `/Encrypt` is only learnt from the trailer, not from a `trailer` found during `scan_objs`; a file with a direct (not referenced) `/Encrypt` dictionary is not decrypted.
 - A truncated LZW stream can only be recognised from its length: LZW has no closing block or checksum, so a missing EOD code is a note if `/Length` reliably gives the end of the stream, and an error if it does not (10.9). LZW data that is truncated but matches `/Length` (e.g. `samples/lzw_trunc.pdf`) is therefore not an error. For Flate a missing final block is an error, except when the data ends with a sync flush (`00 00 FF FF`): that is only a note (5.1).
@@ -401,7 +401,7 @@ The fix implemented: `PDFParser.resolve_length` finds the `N G obj <number> endo
 
 ### 10.4 Attachment names are paired by order – `analyze_obj`, lines 1470–1477 and `parse_stream`, lines 1216–1218 (fixed)
 
-> **Fixed**: commit `51c9808` (`efnames`, `filestreams`, `name_files`; `streamname` is gone), extended with the referenced `/EF 39 0 R` form (`efrefs`, `efdicts`), which the comparison run on the private samples brought up. Test: `samples_new/04a_...`, `04b_...`, `04c_...`.
+> **Fixed**: commit `51c9808` (`efnames`, `filestreams`, `name_files`; `streamname` is gone), extended with the referenced `/EF 39 0 R` form (`efrefs`, `efdicts`), which the comparison run on the private samples brought up. Test: `samples_new/04a_...`, `04b_...`, `04c_...`. The `efnames`, `efrefs`, `efdicts` maps have since been replaced by the `filespecs` list (10.20).
 
 The name of the Filespec goes into the `streamname` variable, and the **next** `/EmbeddedFile` gets it; afterwards only the last `pdfstream.dat` can be renamed. With two Filespecs followed by two streams, the first stream gets the name of the second and the second stays unnamed. The code does not use the `/EF << /F 3 0 R >>` reference (which unambiguously links the two). The author notes it too ("hu de gany", roughly "ugly hack").
 
@@ -520,6 +520,14 @@ One whitespace byte was skipped after `ID`. FastReport (invoicing programs: Sell
 
 The C++ port had the same bug, and it is fixed there as well.
 
+### 10.20 Attachments: without `/Type` or in a nested Filespec the name, and without `/Type /EmbeddedFile` the content as well, was lost – `analyze_obj`, `parse_stream`, `name_files` (fixed)
+
+> **Fixed**: commit `e7be773` (`dicts_with`, `filespecs`, `name_files`). Test: `samples_new/22a_...`, `22b_...`, `22c_...` and the `22` and `dicts_with` checks in `run_tests.py`.
+
+It turned up while checking this documentation against the code; the original version had it too. Attachments were recognised by the `/Type` keys only. The Filespec had to be an object of its own with `/Type /Filespec`: without `/Type`, with `/Type /F`, or nested in the `/FS` of an annotation or in the `/EmbeddedFiles` name tree, the attachment stayed `pdfstream.dat`, so a filter looking at the extension did not see that it is e.g. an `.exe`. The stream had to have `/Type /EmbeddedFile`, although this key is optional there: without it the content of the attachment was not extracted at all, and there was no error message either.
+
+The fix implemented: what counts is the `/EF` key. Every dict that has one is a Filespec, at any nesting depth, and whatever stream its `/EF` refers to is an attachment. Both are resolved at the end of processing (`name_files`), because the stream may come before the Filespec. In a file that needs a user password such a stream is returned raw, like the other attachments. If the last revision of an object is no longer an `/EmbeddedFile`, the name goes to the last revision, not to the earlier one. The C++ port is not affected: it does not extract attachments.
+
 ## 11. Tests (`samples_new/`, `samples/`)
 
 The `samples/` directory holds the synthetic samples (`samples/*.pdf`), their generator (`gen_samples.py`) and their tests: `test_samples.py` (the expected results of the samples, including the text from `pdf2str`) and `test_unit.py` (lexer, decoders, AES / RC4 test vectors, object access, `pdf2str` robustness). Description and how to run them: `samples/README.md`. The samples are byte-reproducible (after `python3 samples/gen_samples.py`, `git status` shows no change).
@@ -556,9 +564,10 @@ The `samples_new/` directory contains the regression tests of the fixes of chapt
 | `19a_hybrid_xrefstm_hidden_object.pdf`, `19b_hybrid_xrefstm_newer_revision.pdf` | hybrid xref: object 3 is in an object stream, free (`f`) in the xref table, and given by the `/XRefStm` of the table. 19a: the hidden object is found; 19b: a newer section (incremental update) overrides it. (This was a bug of the C++ port, chapter 13; the Python has always read it correctly) |
 | `20a_rotate_beyond_int.pdf`, `20b_xrefstm_index_beyond_int.pdf`, `20c_encrypt_v_beyond_int.pdf` | a number larger than an integer (41 digits) where an integer is required: the `/Rotate` of the page, the `/Index` of the xref stream, the `/V`, `/R`, `/P` values of `/Encrypt`. The Python reads it without trouble; in the C++ port the conversion was undefined (chapter 13) |
 | `21a_inline_jpeg_id_crlf.pdf` | inline JPEG (`/F [/DCT]`), CR LF after `ID` (the logo of FastReport invoices, 10.19): the data starts with the beginning of the JPEG (`FF D8`), in both variants |
+| `22a_filespec_no_type.pdf`, `22b_filespec_inline.pdf`, `22c_embedded_stream_no_type.pdf` | attachments marked only by the `/EF` of the Filespec (10.20): Filespec without `/Type`, with `/Type /F`, with a referenced name; Filespec nested in an annotation and in the name tree; streams without `/Type /EmbeddedFile` (before and after the Filespec, Flate, referenced `/EF`, no name). In content mode the data with the right names, in validate mode the same names |
 
 - `make_samples.py` – deterministic (re)generation of the files, with a correct xref table (it includes a small LZW encoder too); new samples go here. The encrypted samples (12a–12g) are made with pypdf, and only if they are missing (they are not deterministic because of the random IV and salt); without pypdf the existing files stay. 17a and 18a–18h are ready-made files (from the review of the C++ port, built from the `/Encrypt` dictionary of `samples/encrypted_aes.pdf`); these (and the 19a, 19b files) are not regenerated.
-- `run_tests.py` – runs the samples (also the two `samples/` files above, `uri_js.pdf` and `tnef_container.pdf`) with their expectations, plus unit tests (lexer token at the end of the buffer, `counts_upto`, `rfind_xref`, `objs_tree`, `num`, `content_ops` with the inline images, the handling of the `/Crypt` filter, the timing of `refval`), and, if `pdf2str` can be imported, its text on the 13 and 14 samples. If `pdfdump` is built (`make`), it also checks the 15–21 samples on the C++ port (chapter 13). Currently 112 checks, 137 with those of the C++ (if `pdfdump-asan` is built as well, `make asan`, it also runs the 20 samples under the sanitizers: 140). Exit code 0 if everything is fine; with the `-v` switch it prints the passing checks too.
+- `run_tests.py` – runs the samples (also the two `samples/` files above, `uri_js.pdf` and `tnef_container.pdf`) with their expectations, plus unit tests (lexer token at the end of the buffer, `counts_upto`, `rfind_xref`, `objs_tree`, `num`, `dicts_with`, `content_ops` with the inline images, the handling of the `/Crypt` filter, the timing of `refval`), and, if `pdf2str` can be imported, its text on the 13 and 14 samples. If `pdfdump` is built (`make`), it also checks the 15–21 samples on the C++ port (chapter 13). Currently 126 checks, 151 with those of the C++ (if `pdfdump-asan` is built as well, `make asan`, it also runs the 20 samples under the sanitizers: 154). Exit code 0 if everything is fine; with the `-v` switch it prints the passing checks too.
 
 ```bash
 python3 samples_new/run_tests.py -v
@@ -611,7 +620,7 @@ make test       # make test-crypt, then samples_new/run_tests.py, including the 
 make test-crypt # AES-CBC, RC4 and MD5 test vectors, native and software AES backend
 ```
 
-`pdfdump.py` prints the view of the Python variant in the same format, and `pdfcompare.py` compares the two file by file (missing objects, differing values and streams, the operator count of the pages and the data of their inline images: `inline=count:bytes:MD5`). The two variants give identical results on 122 of the 124 samples of the repository; the two known differences are intentional: in `nullrun_values.pdf` the Python skips the long `null` run (chapter 4) while the C++ keeps it, and in `xrefstm_corrupt.pdf` the repair mode of the C++ finds the page object that the Python returns as null.
+`pdfdump.py` prints the view of the Python variant in the same format, and `pdfcompare.py` compares the two file by file (missing objects, differing values and streams, the operator count of the pages and the data of their inline images: `inline=count:bytes:MD5`). The two variants give identical results on 125 of the 127 samples of the repository; the two known differences are intentional: in `nullrun_values.pdf` the Python skips the long `null` run (chapter 4) while the C++ keeps it, and in `xrefstm_corrupt.pdf` the repair mode of the C++ finds the page object that the Python returns as null.
 
 **The own bugs of the C++ port** (all fixed; their commits start with `nitropdf:`, that of `20a`–`20c`, `8b28667`, with `pdfparse3.cpp:`; the samples are the 15–20 files of `samples_new/`, the `cpp` checks of `run_tests.py`):
 
