@@ -817,6 +817,37 @@ def objs_dict(objs,i):
             key=None
     return dct
 
+# a tokenlista osszes olyan dict-je (barmilyen melyen beagyazva), amelyben szerepel a key kulcs: [{b'/Nev': ertek, ...}, ...]
+# Mint az objs_dict, de a beagyazott dict erteke is dict (a tombe None). Egy menetben, rekurzio es melysegkorlat nelkul,
+# igy sem a sok ilyen dict, sem a szandekosan mely beagyazas nem lassitja vagy rejti el.
+def dicts_with(objs,key):
+    found=[]
+    stack=[]   # a nyitott dict-ek / tombok: [dict vagy None (tomb), az ertekre varo kulcs]
+    def close():
+        v=stack.pop()[0]
+        if v is not None and key in v: found.append(v)
+    i=0
+    while i<len(objs):
+        t=objs[i]
+        i+=1
+        if t=='>' or t==']':
+            if stack: close()
+            continue
+        top=stack[-1] if stack else None
+        isval=top is not None and top[0] is not None and top[1] is not None   # (egy dict kulcsanak az erteke)
+        if t=='<' or t=='[':
+            v={} if t=='<' else None
+            if isval: top[0][top[1]],top[1]=v,None
+            stack.append([v,None])
+        elif isval:
+            if type(t)==int and i+1<len(objs) and type(objs[i])==int and objs[i+1]==b'R':
+                t=('R',t)
+                i+=2
+            top[0][top[1]],top[1]=t,None
+        elif top is not None and top[0] is not None and type(t)==bytes and t.startswith(b'/'): top[1]=t
+    while stack: close()   # (lezaratlan dict: hianyzo '>>')
+    return found
+
 # /DecodeParms << ... >>   vagy   /DecodeParms [ null << ... >> ]  (filterenkent)
 # a predictort tartalmazo dict-et adja vissza (ha van), kulonben az elsot
 def objs_decodeparms(objs):
@@ -1204,9 +1235,7 @@ class PDFParser():
         self.uriobjid=-1
         self.urls=[]        # az URI action-ok celjai (content modban kiadjuk: pdfstream.urls, a javascript: URI-k pdfstream.uri.js)
         self.urlrefs=[]     # /URI 30 0 R: a hivatkozott string obj-ek, a vegen oldjuk fel (resolve_urls)
-        self.efnames={}     # csatolmany stream oid -> fajlnev (a Filespec /EF << /F 12 0 R >> hivatkozasa alapjan)
-        self.efrefs={}      # /EF 39 0 R (hivatkozott EF dict) obj szama -> fajlnev, a vegen oldjuk fel (name_files)
-        self.efdicts={}     # EF dict obj szama -> [hivatkozott stream oid-k]  (csak /F /UF /DOS /Mac /Unix kulcsu dict-ek)
+        self.filespecs=[]   # a csatolmanyos (/EF kulcsu) Filespec dict-ek, a vegen oldjuk fel (name_files)
         self.filestreams={} # csatolmany stream oid -> index a self.content-ben (a nevet a vegen kapja: name_files)
         # sorvege-serules (szoveges atvitel, pl. base64 nelkul kuldott email) felismeresehez:
         self.len_ok=0       # a /Length stimmel
@@ -1708,7 +1737,8 @@ class PDFParser():
         self.check_stream_length(stream)
         if len(objs)>3 and objs[2]==b'obj': resolve_filter(stream,objs_tree(objs,3)[0],self.refval)
         top=top_dict(objs)
-        is_file=top.get(b'/Type')==b'/EmbeddedFile'
+        is_file=top.get(b'/Type')==b'/EmbeddedFile'   # (a /Type nelkuli csatolmanyt a Filespec /EF-je alapjan a name_files veszi ki)
+        if not is_file: self.filestreams.pop(oid,None)   # (ugyanennek az obj-nek egy korabbi valtozata volt csatolmany)
         # minden streamet kitomoritunk (tomoritesi hibak keresese). titkositott file-nal ennek nincs ertelme,
         # ott csak a csatolmanyt vesszuk ki (ahogy van), es a dekodolasi hibakat nem szamoljuk.
         if self.opaque() and not is_file: return
@@ -2262,31 +2292,12 @@ class PDFParser():
         if top.get(b'/Type')==b'/Filespec' or b'/UF' in top:
             self.fsobjs[oid]=[text_bytes(v.get()) for k,v in top.items() if k in (b'/F',b'/UF',b'/DOS',b'/Unix',b'/Mac') and type(v)==PDFString]
 
-        # find FIle attachment in object: a nev a /EF << /F 12 0 R /UF 12 0 R >> altal hivatkozott stream(ek)hez tartozik
-        # (a Filespec es a stream sorrendje a file-ban tetszoleges, tobb csatolmanynal a sorrend alapjan parositas rossz volt)
-        if top.get(b'/Type')==b'/Filespec' and not self.opaque():
-            fn=top.get(b'/UF')
-            if type(fn)!=PDFString: fn=top.get(b'/F')
-            if type(fn)==PDFString:
-                name=decode_filename(fn.get())
-                # (nem csak csatolmany: Launch / GoToR action celja is lehet Filespec. A nem ASCII karakterek \uXXXX alakban,
-                # igy a kimenet kodolasatol fuggetlen; a tobbi -- a \ is -- valtozatlan, nem repr/ascii, ami megduplazna)
-                print("FILESPEC.name=%s%s"%(name.encode('ascii','backslashreplace').decode('ascii'),", embedded file" if b'/EF' in top else ""))
-                ef=top.get(b'/EF')
-                if type(ef)==tuple and ef[0]=='R':
-                    self.efrefs[ef[1]]=name   # /EF 39 0 R: kulon obj, a vegen (name_files) oldjuk fel az efdicts-bol
-                else:
-                    try:
-                        i=objs.index(b'/EF')+1
-                    except ValueError:
-                        i=len(objs)
-                    if i<len(objs) and objs[i]=='<':
-                        for k,v in objs_dict(objs,i).items():
-                            if type(v)==tuple and v[0]=='R': self.efnames[v[1]]=name   # a kesobbi (incremental update) gyoz
-        # onallo EF dict (a Filespec /EF 39 0 R hivatkozasanak celja): << /F 47 0 R /UF 47 0 R >>, csak ilyen kulcsokkal
-        if top and all(k in (b'/F',b'/UF',b'/DOS',b'/Mac',b'/Unix') for k in top):
-            refs=[v[1] for v in top.values() if type(v)==tuple and v[0]=='R']
-            if refs: self.efdicts[oid]=refs
+        # find FIle attachment in object: a csatolmanyt a Filespec /EF kulcsa jelzi, nem a /Type (az hianyozhat, vagy /F is
+        # lehet), es a Filespec nem csak onallo obj lehet, hanem beagyazva is allhat (annotacio /FS, /EmbeddedFiles nevfa).
+        # A nev es a hivatkozott streamek feloldasa a vegen (name_files): a sorrendjuk a file-ban tetszoleges.
+        if b'/EF' in objs: self.filespecs+=dicts_with(objs,b'/EF')
+        # (csatolmany nelkuli Filespec: Launch / GoToR action celja)
+        if top.get(b'/Type')==b'/Filespec' and not b'/EF' in top: self.filespec_name(top)
 
         # find Javascript (minden elofordulast, egy obj-ben tobb action is lehet)
         i=0
@@ -2352,12 +2363,48 @@ class PDFParser():
         if top.get(b'/Type')==b'/Pages' and type(top.get(b'/Count'))==int:
             if self.pagenum==None or top[b'/Count']>self.pagenum: self.pagenum=top[b'/Count']  # a gyoker /Pages-ben van a teljes szam
 
-    # a csatolmanyok nevenek beallitasa a Filespec /EF hivatkozasai alapjan (a Filespec nelkuli stream pdfstream.dat marad)
+    # egy Filespec fajlneve (a kiirassal), vagy None (nincs, ures, vagy titkositott)
+    def filespec_name(self,fs):
+        if self.opaque(): return None
+        for k in (b'/UF',b'/F',b'/Unix',b'/Mac',b'/DOS'):
+            v=fs.get(k)
+            if b'/EF' in fs: v=self.deref(v)   # (/UF 12 0 R; csak a name_files-bol, ott mar megvan minden obj)
+            name=decode_filename(v.get()) if type(v)==PDFString else ''
+            if name:
+                # (A nem ASCII karakterek \uXXXX alakban, igy a kimenet kodolasatol fuggetlen; a tobbi -- a \ is -- valtozatlan,
+                # nem repr/ascii, ami megduplazna)
+                print("FILESPEC.name=%s%s"%(name.encode('ascii','backslashreplace').decode('ascii'),", embedded file" if b'/EF' in fs else ""))
+                return name
+        return None
+
+    # a csatolmanyok a Filespec-ek /EF << /F 12 0 R /UF 12 0 R >> (vagy /EF 39 0 R: kulon obj-ban levo dict) hivatkozasai
+    # alapjan: a stream megkapja a fajlnevet (nev nelkul pdfstream.dat marad). Ha a streamen nincs /Type /EmbeddedFile
+    # (a szabvany szerint elhagyhato), a parse_stream nem ismerte fel csatolmanynak: a tartalmat itt vesszuk ki.
     def name_files(self):
-        for oid,name in self.efrefs.items():
-            for ref in self.efdicts.get(oid,[]): self.efnames.setdefault(ref,name)   # a kozvetlen /EF << >> elsobbseget kap
-        for oid,idx in self.filestreams.items():
-            if oid in self.efnames: self.content[idx]=(self.content[idx][0],self.efnames[oid])
+        names={}   # csatolmany stream oid -> fajlnev vagy None
+        for fs in self.filespecs:
+            ef=self.deref(fs[b'/EF'])
+            if type(ef)!=dict: continue
+            refs=[ef[k][1] for k in (b'/F',b'/UF',b'/DOS',b'/Mac',b'/Unix') if type(ef.get(k))==tuple]
+            if not refs: continue
+            name=self.filespec_name(fs)
+            for oid in refs:
+                if name or not oid in names: names[oid]=name   # a kesobbi (incremental update) gyoz
+        for oid,name in names.items():
+            if not oid in self.filestreams:
+                stream=self.get_obj(oid)[1]
+                if stream is None:
+                    print("FILESTREAM: obj #%d is not a stream or not found"%(oid))
+                    continue
+                dd=stream.data if self.opaque() else stream.decode(predictor=True)
+                # (a tobbi dekodolasi hibat a parse_stream mar szamolta, de a predictor nelkul bontotta ki)
+                if stream.error and stream.error.startswith('Predictor') and not self.opaque():
+                    self.err("STREAM: decoding error in obj #%d: %s"%(oid,stream.error))
+                print("FILESTREAM.size=%d (obj #%d, without /Type /EmbeddedFile)"%(len(dd),oid))
+                self.filestreams[oid]=len(self.content)
+                self.add_content(dd,"pdfstream.dat")
+            idx=self.filestreams[oid]
+            if name: self.content[idx]=(self.content[idx][0],name)
 
     # a Launch action-ok hivatkozott /F filespec-jei: a benne levo nevek (/F /UF ...)
     def resolve_launch(self):

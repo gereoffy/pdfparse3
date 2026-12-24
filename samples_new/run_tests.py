@@ -283,6 +283,44 @@ pdf,out=run('21a_inline_jpeg_id_crlf.pdf')
 with contextlib.redirect_stdout(io.StringIO()): ops=list(P.content_ops(bytes(pdf.get_obj(4)[1].decode())))
 check('21a inline JPEG after ID CR LF: the data begins with the JPEG',[bytes(a[1]) for op,a in ops if op==b'BI']==[b'\xff\xd8\xff\xd9'] and [op for op,a in ops]==[b'q',b'cm',b'BI',b'Q'],str(ops)[:200])
 
+# 22: csatolmanyok, amelyeket csak a Filespec /EF-je jelez (10.20): a Filespec /Type nelkul vagy beagyazva, a stream /Type nelkul
+A5,B5,C5=(b'AAAAA','alpha.txt'),(b'BBBBB','beta.txt'),(b'CCCCC','gamma.txt')
+def items(c): return sorted((bytes(d) if d is not None else None,n) for d,n in c)
+for name,exp in (('22a_filespec_no_type.pdf',[A5,B5,C5]),('22b_filespec_inline.pdf',[A5,B5]),('22c_embedded_stream_no_type.pdf',[A5,B5,(b'CCCCC','pdfstream.dat')])):
+    pdf,out=run(name)
+    check(name[:3]+' attachments with their names',items(pdf.content)==exp and pdf.errors==[],str(items(pdf.content))+str(pdf.errors))
+    pdf,out=run(name,validate=True)
+    check(name[:3]+' validate mode: the same names, no data',sorted(n for d,n in pdf.content)==sorted(n for d,n in exp) and all(d is None for d,n in pdf.content) and pdf.errors==[],str(pdf.content)+str(pdf.errors))
+# ugyanez titkositott file-ban: visszafejtve, ill. felhasznaloi jelszoval nyersen (a nev is titkositott, ott pdfstream.dat)
+def untyped(name):
+    src=load(name)
+    assert src.count(b'/Type /EmbeddedFile')==1
+    buf=io.StringIO()
+    with contextlib.redirect_stdout(buf): return P.parse_pdf(src.replace(b'/Type /EmbeddedFile',b'/Typ_ /EmbeddedFile'))
+c,n,e=untyped('12c_enc_aes128.pdf')
+check('22 encrypted, stream without /Type: decrypted, named',n==0 and {nm:bytes(d) for d,nm in c}.get('payload.bin')==ATT,str([(nm,len(d)) for d,nm in c])+str(e))
+c,n,e=untyped('12f_enc_userpw.pdf')
+check('22 user password, stream without /Type: returned raw',n==0 and [len(d) for d,nm in c if nm=='pdfstream.dat']==[96] and not any(ATT in bytes(d) for d,nm in c),str([(nm,len(d)) for d,nm in c])+str(e))
+# incremental update: az utolso valtozat kapja a nevet akkor is, ha arrol hianyzik a /Type; a predictor visszaalakitva
+def objs_pdf(*objs): return b'%PDF-1.4\n'+b''.join(b'%d 0 obj\n'%k+b+b'\nendobj\n' for k,b in objs)+b'trailer\n<</Root 1 0 R>>\n'
+def strm(dct,data): return b'<<'+dct+b'/Length %d>>stream\n'%len(data)+data+b'\nendstream'
+fs9=(9,b'<</Type/Filespec/F(alpha.txt)/EF<</F 4 0 R>>>>')
+c,n,e=parse_quiet(objs_pdf(fs9,(4,strm(b'/Type/EmbeddedFile',b'old')),(4,strm(b'',b'new'))))
+check('22 a later revision without /Type gets the name',[(bytes(d),nm) for d,nm in c]==[(b'old','pdfstream.dat'),(b'new','alpha.txt')],str(c))
+import zlib
+c,n,e=parse_quiet(objs_pdf((4,strm(b'/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 3>>',zlib.compress(b'\2abc\2\0\0\1'))),fs9))
+check('22 stream without /Type: its predictor reversed',[(bytes(d),nm) for d,nm in c]==[(b'abcabd','alpha.txt')],str(c))
+# egy /EF nevu font / hianyzo cel nem csatolmany
+c,n,e=parse_quiet(objs_pdf((3,b'<</Type/Page/Resources<</Font<</EF 5 0 R>>>>>>'),(5,b'<</Type/Font/ToUnicode 4 0 R>>'),(4,strm(b'',b'x')),(9,b'<</Type/Filespec/F(a)/EF<</F 77 0 R>>>>')))
+check('22 a font named /EF, a missing stream: no attachment',c==[] and not any('77' in m for w,m in e),str(c)+str(e))
+# dicts_with: minden dict a kulccsal, barmilyen melyen (a melyseg nem rejti el), lezaratlanul is; linearis ido
+def dw(s): return P.dicts_with(P.parse_pdf_obj(s,0,len(s),err=lambda m,n=1:None)[1],b'/EF')
+v=dw(b'<</X'+b'['*100+b']'*100+b'/A[<</EF<</F 4 0 R>>/F(x)>>]/EF 5 0 R/N 7>>')
+check('dicts_with nested',len(v)==2 and v[0][b'/EF']=={b'/F':('R',4)} and pstr(v[0][b'/F'])==b'x' and v[1]=={b'/X':None,b'/A':None,b'/EF':('R',5),b'/N':7},str(v))
+check('dicts_with unterminated, no value',dw(b'<</A<</EF 4 0 R')==[{b'/EF':('R',4)}] and dw(b'[/EF 1]')==[] and dw(b'<</A/EF>>')==[] and dw(b'>>]<</EF>>')==[],str((dw(b'<</A<</EF 4 0 R'),dw(b'[/EF 1]'),dw(b'<</A/EF>>'))))
+t0=time.time(); objs=[1,0,b'obj','<']+[b'/EF']*600001+['<']*300000; v=P.dicts_with(objs,b'/EF')
+check('dicts_with linear time',len(v)==1 and time.time()-t0<8,"%.1fs %d"%(time.time()-t0,len(v)))
+
 # pdfparse3.cpp (a C++ atirat): ha a pdfdump le van forditva (make), a 15-20-as mintak rajta is: nincs elszallas, es
 # ugyanaz az eredmeny, mint a pythonnal
 DUMP=os.path.join(os.path.dirname(HERE),'pdfdump')

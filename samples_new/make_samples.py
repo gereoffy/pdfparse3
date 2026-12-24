@@ -334,3 +334,23 @@ write('20c_encrypt_v_beyond_int.pdf',d.replace(b'/Root 1 0 R>>',b'/Root 1 0 R/En
 #     olvasta a kepet).
 CRLFCS=b'q 100 0 0 50 20 100 cm\rBI\r/W 4\r/H 2\r/CS /RGB\r/BPC 8\r/F [/DCT]\rID\r\n\xff\xd8\xff\xd9\rEI\rQ\n'
 d,_,_=build(TEXTBASE+[(4,stream(b'<<>>',CRLFCS))]); write('21a_inline_jpeg_id_crlf.pdf',d)
+
+# 22: csatolmanyok, amelyeket csak a Filespec /EF-je jelez (README 10.20). 22a: a kulon obj-ban levo Filespec-en nincs /Type,
+#     vagy /Type /F, vagy a neve hivatkozas (/UF 10 0 R); 22b: a Filespec beagyazva all (FileAttachment annotacio /FS-e, ill.
+#     az /EmbeddedFiles nevfa); 22c: a stream-eken nincs /Type /EmbeddedFile (a stream a Filespec elott es utan, Flate-tel,
+#     kozvetlen es hivatkozott /EF, nev nelkuli Filespec): a tartalmuk is kimaradt.
+import zlib
+EF_=lambda n: b'/EF<</F %d 0 R>>'%n
+emb=lambda n,data: (n,stream(b'<</Type/EmbeddedFile>>',data))
+d,_,_=build(BASE+[emb(4,b'AAAAA'),emb(5,b'BBBBB'),emb(6,b'CCCCC'),(7,b'<</F(alpha.txt)/UF(alpha.txt)'+EF_(4)+b'>>'),
+                  (8,b'<</Type/F/F(beta.txt)'+EF_(5)+b'>>'),(9,b'<</Type/Filespec/UF 10 0 R'+EF_(6)+b'>>'),(10,b'(gamma.txt)')])
+write('22a_filespec_no_type.pdf',d)
+d,_,_=build([(1,b'<</Type/Catalog/Pages 2 0 R/Names<</EmbeddedFiles<</Names[(b)<</Type/Filespec/F(beta.txt)'+EF_(5)+b'>>]>>>>>>'),BASE[1],
+             (3,b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Annots[<</Type/Annot/Subtype/FileAttachment/Rect[10 10 30 30]/FS<</Type/Filespec/F(alpha.txt)'+EF_(4)+b'>>>>]>>'),
+             emb(4,b'AAAAA'),emb(5,b'BBBBB')])
+write('22b_filespec_inline.pdf',d)
+z=zlib.compress(b'BBBBB')
+d,_,_=build([BASE[0],BASE[1],(3,b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 10 0 R>>'),(4,stream(b'<<>>',b'AAAAA')),
+             (5,b'<</Type/Filespec/F(alpha.txt)'+EF_(4)+b'>>'),(6,b'<</Type/Filespec/F(beta.txt)/EF 7 0 R>>'),(7,b'<</F 8 0 R>>'),
+             (8,stream(b'<</Filter/FlateDecode>>',z)),(9,b'<</Type/Filespec'+EF_(11)+b'>>'),(10,stream(b'<<>>',b'q Q')),(11,stream(b'<<>>',b'CCCCC'))])
+write('22c_embedded_stream_no_type.pdf',d)
