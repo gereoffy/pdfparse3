@@ -8,7 +8,7 @@ A `samples/*.pdf` mintákat a `gen_samples.py` állítja elő; minden minta egy-
 |---|---|
 | `gen_samples.py` | a minták generálása ide (`python3 samples/gen_samples.py`). A tesztek a mintákat memóriában generálják, a fájlok kézi vizsgálathoz és a többi eszközhöz kellenek |
 | `test_samples.py` | a minták elvárt eredményei: pontszám content és validate módban, kinyert tartalom (JS, csatolmány, URL-lista, `javascript:` URI), diagnózisok (TRANSFER, TRUNCATED, JUNK, GAP, CORRUPT, ENCODED), a sorvége-visszaalakítás, a titkosítás visszafejtése és a `pdf2str` szövege (`TEXT` tábla). `-v`: mintánként kiírja |
-| `test_unit.py` | egységtesztek: lexer (string escape-ek, hexa string, `#xx` nevek), dekóderek (zlib az adler32-esetekkel, LZW, ASCII85, ASCIIHex, RunLength, predictor), AES / RC4 tesztvektorok, `objs_tree` / `content_ops` / `get_obj`, a `pdf2str` robusztussága |
+| `test_unit.py` | egységtesztek: lexer (string escape-ek, hexa string, `#xx` nevek), dekóderek (zlib az adler32-esetekkel, LZW, ASCII85, ASCIIHex, RunLength, predictor), AES / RC4 tesztvektorok (a saját implementációval és minden elérhető gyors motorral), `objs_tree` / `content_ops` / `get_obj`, a `pdf2str` robusztussága |
 
 Futtatás a repó gyökeréből (mind sima `python3`-mal vagy pypy-vel, `pytest`-tel is):
 

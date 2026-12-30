@@ -97,13 +97,28 @@ def test_lzw():
         assert lz.decode()==data and lz.error==None
         assert P.LZWDecode(gen_samples.lzw_compress(data,early=0),1).decode()!=data   # rossz EarlyChange-dzsel elromlik 
 
+def crypto_backends():
+    # a gyors motorok (cryptography, CommonCrypto, libcrypto) kozul azok, amik ezen a gepen betolthetok: [(nev,aes,rc4)]
+    l=[]
+    for motor in P._FAST_CRYPTO:
+        try: aes,rc=motor()
+        except Exception: continue
+        l.append((motor.__name__,aes,rc))
+    return l
+
+def with_crypto(f):
+    # a P._fast_aes / _fast_rc4 / _FAST_CRYPTO visszaallitasa a teszt utan
+    saved=P._fast_aes,P._fast_rc4,P._FAST_CRYPTO
+    try: f()
+    finally: P._fast_aes,P._fast_rc4,P._FAST_CRYPTO=saved
+
 def test_crypt():
-    # FIPS-197 C.1 / C.3 (egy blokk, IV=0), CBC oda-vissza, RC4 tesztvektor, es az R6 hash. Az AES visszafejtes a sajat
-    # implementacioval, es ha elerheto, a cryptography csomaggal is (P._fast_aes: False = csak a sajat)
-    saved=P._fast_aes
-    try:
-        for fast in (False,None):
-            P._fast_aes=fast
+    # FIPS-197 C.1 / C.3 (egy blokk, IV=0), CBC oda-vissza, RC4 tesztvektor, es az R6 hash: a sajat implementacioval (False),
+    # az automatikusan valasztott motorral (None), es kulon minden elerheto motorral
+    def check():
+        for aes,rc in [(False,False),(None,None)]+[(a,r or False) for n,a,r in crypto_backends()]:
+            P._fast_aes=aes
+            P._fast_rc4=rc
             pt=bytes.fromhex('00112233445566778899aabbccddeeff')
             for key,ct in [(bytes(range(16)),'69c4e0d86a7b0430d8cdb78070b4c55a'),(bytes(range(32)),'8ea2b7ca516745bfeafc49904b496089')]:
                 assert P.aes_cbc_encrypt(key,b'\0'*16,pt).hex()==ct
@@ -114,15 +129,57 @@ def test_crypt():
             assert P.aes_cbc_decrypt(key,iv,b'')==b''
             assert P.aes_cbc_decrypt(bytearray(key),memoryview(iv),bytearray(16*3))==P.aes_cbc_decrypt(key,iv,bytes(16*3))
             assert P.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
+            assert P.rc4(bytes([1,2,3,4,5]),bytes(16)).hex()=='b2396305f03dc027ccc3524a0a1118a8'   # RFC 6229
+            assert P.rc4(bytearray(b'Key'),memoryview(b'Plaintext'))==P.rc4(b'Key',b'Plaintext') and P.rc4(b'Key',b'')==b''
             assert len(P.pdf_hash_2b(b'',b'12345678',b''))==32
-        # a ket ut egyezese veletlen kulcsokon, IV-ken, hosszakon (128/192/256 bit)
-        for i in range(300):
-            key=os.urandom((16,24,32)[i%3]); iv=os.urandom(16); data=os.urandom(i*7)
-            P._fast_aes=False; a=P.aes_cbc_decrypt(key,iv,data); ae=P.aes_cbc_encrypt(key,iv,data)
-            P._fast_aes=None;  b=P.aes_cbc_decrypt(key,iv,data); be=P.aes_cbc_encrypt(key,iv,data)
-            assert a==b and ae==be
-    finally:
-        P._fast_aes=saved
+            for f in (P.aes_cbc_decrypt,P.aes_cbc_encrypt):      # rossz kulcs / IV hossz: mindig ugyanugy kivetel
+                for k,v in [(b'',iv),(key[:15],iv),(key,iv[:15]),(key,b'')]:
+                    try: f(k,v,data)
+                    except Exception: continue
+                    assert False,(len(k),len(v))
+    with_crypto(check)
+
+def test_crypt_backends():
+    # minden elerheto motor egyezik a sajat implementacioval veletlen kulcsokon, IV-ken, hosszakon (AES 128/192/256 bit,
+    # RC4 1-32 byte: amit a cryptography nem fogad el, ott a rc4() a sajatra valt)
+    def check():
+        motors=crypto_backends()
+        if sys.platform=='darwin': assert '_fast_commoncrypto' in [m[0] for m in motors]
+        for i in range(150):
+            key=os.urandom((16,24,32)[i%3]); iv=os.urandom(16); data=os.urandom(i*7); rkey=os.urandom(i%32+1)
+            def run(): return P.aes_cbc_decrypt(key,iv,data),P.aes_cbc_encrypt(key,iv,data),P.rc4(rkey,data)
+            P._fast_aes=P._fast_rc4=False
+            own=run()
+            for name,aes,rc in motors:
+                P._fast_aes=aes; P._fast_rc4=rc or False
+                assert run()==own,(name,len(key),len(rkey),len(data))
+    with_crypto(check)
+
+def test_crypt_fallback():
+    # ha nincs motor, nem toltheto be, hibat dob vagy rosszul szamol, a kovetkezo jon, vegul a sajat implementacio
+    def nincs(): raise ImportError
+    def rossz(): return (lambda key,iv,data,encrypt: data),(lambda key,data: data)
+    def hibas():
+        def f(*a): raise ValueError
+        return f,f
+    def felig(): return (lambda key,iv,data,encrypt: own_aes(key,iv,data,encrypt)),None      # AES van, RC4 nincs
+    def own_aes(key,iv,data,encrypt):
+        saved=P._fast_aes
+        P._fast_aes=False
+        try: return (P.aes_cbc_encrypt if encrypt else P.aes_cbc_decrypt)(key,iv,data)
+        finally: P._fast_aes=saved
+    def check():
+        for motors,aes in [((),False),((nincs,rossz,hibas),False),((rossz,felig),True)]:
+            P._FAST_CRYPTO=motors
+            P._fast_aes=P._fast_rc4=None
+            assert P.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
+            assert P.aes_cbc_encrypt(bytes(range(16)),bytes(16),bytes(16)).hex()=='c6a13b37878f5b826f4f8162a1c8d879'
+            assert bool(P._fast_aes)==aes and P._fast_rc4 is False
+        P._FAST_CRYPTO=(rossz,)
+        P._fast_aes=P._fast_rc4=False          # kikapcsolva: a betoltes sem irja felul
+        P._fast_load()
+        assert P._fast_aes is False and P._fast_rc4 is False
+    with_crypto(check)
 
 def test_objs_content():
     # objs_tree: teljes szerkezet (beagyazott dict / tomb, hivatkozas), num: valos szam bytes-kent is

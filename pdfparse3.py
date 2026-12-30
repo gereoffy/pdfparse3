@@ -330,12 +330,130 @@ def unpredict(d,parms):
 # A titkositott pdf-ek nagy resze csak tulajdonosi jelszoval (jogosultsag korlatozasra) titkositott: az ures felhasznaloi
 # jelszoval barmelyik nezo megnyitja. Ilyenkor a stringek es a streamek visszafejthetok, igy a JS / URI / csatolmany
 # keresese es a serules-ellenorzes is mukodik. RC4 (40-128 bit, R2-R4), AES-128 (AESV2, R4) es AES-256 (AESV3, R5/R6).
-# Kulso fuggoseg nelkul: az RC4 es az AES (tablazatos, FIPS-197) itt van megirva. Ha a cryptography csomag elerheto, az
-# AES-CBC visszafejtest az vegzi (CPythonnal ~1000x gyorsabb: hardveres AES), kulonben a sajat implementacio.
+# Kulso fuggoseg nelkul: az RC4 es az AES (tablazatos, FIPS-197) itt van megirva. Ha elerheto a cryptography csomag vagy a
+# rendszer kriptoja (macOS: CommonCrypto, mashol: libcrypto), akkor az vegzi (CPythonnal az AES ~1000x, az RC4 ~100x
+# gyorsabb), kulonben a sajat implementacio.
 
 PDF_PAD=bytes.fromhex('28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A')
 
+# gyors utak (motorok): mindegyik egy (aes,rc4) part ad, aes(key,iv,data,encrypt) es rc4(key,data), bytes-okkal; barmilyen
+# hibanal kivetel. A hosszakat (kulcs, IV, 16-tal oszthato adat) a hivo ellenorzi, a C fuggvenyek nem kaphatnak rosszat.
+
+def _fast_cryptography():
+    from cryptography.hazmat.primitives.ciphers import Cipher,algorithms,modes
+    try: from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
+    except ImportError: ARC4=getattr(algorithms,'ARC4',None)   # (a 43-as verzio elott itt volt)
+    def aes(key,iv,data,encrypt):
+        c=Cipher(algorithms.AES(key),modes.CBC(iv))
+        c=c.encryptor() if encrypt else c.decryptor()
+        return c.update(data)+c.finalize()
+    def rc4(key,data):   # (nem minden kulcshosszt fogad el: a tobbinel kivetel, a sajat implementacio fut)
+        c=Cipher(ARC4(key),None).encryptor()
+        return c.update(data)+c.finalize()
+    return aes,rc4
+
+def _fast_commoncrypto():
+    # macOS: a rendszer resze, mindig van
+    import ctypes as ct
+    f=ct.CDLL('/usr/lib/libSystem.B.dylib').CCCrypt
+    f.restype=ct.c_int32
+    f.argtypes=[ct.c_uint32]*3+[ct.c_char_p,ct.c_size_t,ct.c_char_p,ct.c_char_p,ct.c_size_t,ct.c_void_p,ct.c_size_t,ct.POINTER(ct.c_size_t)]
+    def crypt(op,alg,key,iv,data):
+        out=ct.create_string_buffer(len(data) or 1)
+        n=ct.c_size_t(0)
+        r=f(op,alg,0,key,len(key),iv,data,len(data),out,len(data),ct.byref(n))   # options 0: CBC, padding nelkul
+        if r!=0 or n.value!=len(data): raise ValueError("CCCrypt: %d"%r)
+        return out.raw[:len(data)]
+    return (lambda key,iv,data,encrypt: crypt(0 if encrypt else 1,0,key,iv,data)),(lambda key,data: crypt(0,4,key,None,data))
+
+def _fast_libcrypto():
+    # Az OpenSSL / LibreSSL libcrypto-ja. Eloszor az, amelyiket a python a hashlib-hez mar betoltotte (a _hashlib modulon at
+    # a fuggosegei is latszanak), igy nem kell a nevet kitalalni. ctypes.util.find_library() nem jo: macOS-en a verzio
+    # nelkuli /usr/lib/libcrypto.dylib-et adja, aminek a betoltese abort()-tal leallitja a processzt (nem kivetel!)
+    import ctypes as ct
+    vp,cp,i=ct.c_void_p,ct.c_char_p,ct.c_int
+    def load(name):
+        C=ct.CDLL(name)
+        for fn,res,args in (('EVP_CIPHER_CTX_new',vp,[]),('EVP_CIPHER_CTX_free',None,[vp]),('EVP_CIPHER_CTX_set_padding',i,[vp,i]),
+                            ('EVP_aes_128_cbc',vp,[]),('EVP_aes_192_cbc',vp,[]),('EVP_aes_256_cbc',vp,[]),
+                            ('EVP_CipherInit_ex',i,[vp,vp,vp,cp,cp,i]),('EVP_CipherUpdate',i,[vp,vp,ct.POINTER(i),cp,i])):
+            f=getattr(C,fn)
+            f.restype=res
+            f.argtypes=args
+        return C
+    def names():
+        try:
+            import _hashlib
+            yield _hashlib.__file__
+        except (ImportError,AttributeError): pass   # (statikusan forditott python)
+        yield 'libcrypto.so.3'
+        yield 'libcrypto.so.1.1'
+    for name in names():
+        try: C=load(name)
+        except (OSError,AttributeError): continue
+        break
+    else: raise ImportError("no libcrypto")
+    ciphers={16:C.EVP_aes_128_cbc(),24:C.EVP_aes_192_cbc(),32:C.EVP_aes_256_cbc()}
+    def aes(key,iv,data,encrypt):
+        out=ct.create_string_buffer(len(data) or 1)
+        n=i(0)
+        c=C.EVP_CIPHER_CTX_new()
+        if not c: raise MemoryError
+        try:
+            if C.EVP_CipherInit_ex(c,ciphers[len(key)],None,key,iv,1 if encrypt else 0)!=1: raise ValueError("EVP_CipherInit_ex")
+            C.EVP_CIPHER_CTX_set_padding(c,0)
+            for p in range(0,len(data),1<<30):   # (a hossz int: 2 GB alatt)
+                part=data[p:p+(1<<30)]
+                if C.EVP_CipherUpdate(c,ct.byref(out,p),ct.byref(n),part,len(part))!=1 or n.value!=len(part):
+                    raise ValueError("EVP_CipherUpdate")
+        finally: C.EVP_CIPHER_CTX_free(c)
+        return out.raw[:len(data)]
+    # az RC4 az OpenSSL 3-ban az EVP-n at csak a (ritkan betoltott) legacy providerrel megy, a regi RC4() viszont anelkul is
+    try:
+        C.RC4_set_key.restype=C.RC4.restype=None
+        C.RC4_set_key.argtypes=[vp,i,cp]
+        C.RC4.argtypes=[vp,ct.c_size_t,cp,vp]
+    except AttributeError: return aes,None       # (no-rc4-gyel forditott)
+    def rc4(key,data):
+        state=ct.create_string_buffer(258*8)     # RC4_KEY: 258 RC4_INT, ami legfeljebb 8 byte-os
+        out=ct.create_string_buffer(len(data) or 1)
+        C.RC4_set_key(state,len(key),key)
+        C.RC4(state,len(data),data,out)
+        return out.raw[:len(data)]
+    return aes,rc4
+
+_FAST_CRYPTO=(_fast_cryptography,_fast_commoncrypto,_fast_libcrypto)
+
+# None: meg nem probaltuk, False: nincs (vagy kikapcsolva: a tesztek False-ra allitjak), kulonben a motor fuggvenye
+_fast_aes=None
+_fast_rc4=None
+
+def _fast_load():
+    """ az elso hasznalatkor (lusta import): kulon az AES-hez es az RC4-hez az elso motor, ami betoltheto, es a
+    tesztvektorokat (FIPS-197 C.1, RFC 6229) is jol szamolja """
+    global _fast_aes,_fast_rc4
+    pt=bytes.fromhex('00112233445566778899aabbccddeeff')
+    ct=bytes.fromhex('69c4e0d86a7b0430d8cdb78070b4c55a')
+    key=bytes(range(16))
+    iv=bytes(16)
+    for motor in _FAST_CRYPTO:
+        if _fast_aes is not None and _fast_rc4 is not None: break
+        try: aes,rc=motor()
+        except Exception: continue
+        try:
+            if _fast_aes is None and aes(key,iv,pt,True)==ct and aes(key,iv,ct,False)==pt: _fast_aes=aes
+        except Exception: pass
+        try:
+            if _fast_rc4 is None and rc(b'\1\2\3\4\5',iv).hex()=='b2396305f03dc027ccc3524a0a1118a8': _fast_rc4=rc
+        except Exception: pass
+    if _fast_aes is None: _fast_aes=False
+    if _fast_rc4 is None: _fast_rc4=False
+
 def rc4(key,data):
+    if _fast_rc4 is None: _fast_load()
+    if _fast_rc4 and 0<len(key)<=256:
+        try: return _fast_rc4(bytes(key),bytes(data))
+        except Exception: pass                   # barmilyen hibanal a sajat implementacio
     S=list(range(256))
     j=0
     kl=len(key)
@@ -413,33 +531,14 @@ def aes_key(key):
             dk.append(x)
     return w,dk,nr
 
-# opcionalis gyors ut: a cryptography csomag AES-CBC-je (lusta import az elso hasznalatkor). None: meg nem probaltuk,
-# False: nincs (vagy kikapcsolva: a tesztek False-ra allitjak), kulonben (key,iv,encrypt) -> encryptor / decryptor
-_fast_aes=None
-
-def _fast_aes_get():
-    global _fast_aes
-    if _fast_aes is None:
-        try:
-            from cryptography.hazmat.primitives.ciphers import Cipher,algorithms,modes
-            def ctx(key,iv,encrypt):
-                c=Cipher(algorithms.AES(key),modes.CBC(iv))
-                return c.encryptor() if encrypt else c.decryptor()
-            _fast_aes=ctx
-        except Exception:
-            _fast_aes=False
-    return _fast_aes
-
 def _fast_aes_cbc(key,iv,data,encrypt):
-    """ a cryptography-val (a csonka utolso blokk eldobva, mint a sajat implementacioban), vagy None: ha nincs, vagy
+    """ a gyors motorral (a csonka utolso blokk eldobva, mint a sajat implementacioban), vagy None: ha nincs, vagy
     barmilyen hibanal (pl. rossz kulcs vagy IV hossz) a sajat implementacio fut, igy a hibak es az eredmeny ugyanazok """
-    fast=_fast_aes_get() if type(key)!=tuple else False
-    if not fast: return None
-    try:
-        c=fast(bytes(key),bytes(iv),encrypt)
-        return c.update(bytes(data[:len(data)//16*16]))+c.finalize()
-    except Exception:
-        return None
+    if type(key)==tuple: return None
+    if _fast_aes is None: _fast_load()
+    if not _fast_aes or len(key) not in (16,24,32) or len(iv)!=16: return None
+    try: return _fast_aes(bytes(key),bytes(iv),bytes(data[:len(data)//16*16]),encrypt)
+    except Exception: return None
 
 def aes_cbc_decrypt(key,iv,data):
     r=_fast_aes_cbc(key,iv,data,False)
