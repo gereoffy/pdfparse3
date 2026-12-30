@@ -216,6 +216,32 @@ def test_encrypted():
             if 'empty' in want and not validate:
                 assert [d for d,n in c if n=='pdfstream.urls']==[b'http://enc.example/x\n'], name
 
+def test_no_pdfcrypt():
+    # a pdfcrypt.py opcionalis: titkositatlan file-nal nem toltjuk be, titkositottnal nelkule a file zart marad (mint
+    # amihez jelszo kell): a stringek es a streamek nem kerulnek ki visszafejtve, es ez nem hiba
+    import pdf2str
+    saved=sys.modules.pop('pdfcrypt',None)
+    try:
+        run('basic',False)
+        assert 'pdfcrypt' not in sys.modules
+        sys.modules['pdfcrypt']=None                          # (az import igy ImportError-t ad)
+        for name,want in [('encrypted_rc4','V2 R3 RC4 128 bit'),('encrypted_aes','V4 R4 AES 128 bit'),('encrypted_aes256','V5 R6 AES 256 bit'),
+                          ('text_encrypted','V4 R4 AES 128 bit'),('encrypted_userpw','V2 R3 RC4 128 bit')]:
+            for validate in (False,True):
+                c,e,errs,out=run(name,validate)
+                assert 'CRYPT: %s, pdfcrypt not available'%want in out, (name,[l for l in out.split('\n') if l.startswith('CRYPT')])
+                assert e==0 and not errs, (name,errs)
+                assert not any(x in bytes(d or b'') for d,n in c for x in (b'encrypted js',b'secret attachment',b'enc.example')), name
+        p=pdfparse.PDFParser(SAMPLES['text_encrypted'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.parse()
+            assert p.opaque() and not pdf2str.first_page_text(p)
+    finally:
+        sys.modules.pop('pdfcrypt',None)
+        if saved: sys.modules['pdfcrypt']=saved
+    c,e,errs,out=run('encrypted_aes',False)                    # ujra elerheto: visszafejtve
+    assert 'empty user password: decrypting' in out
+
 def test_transfer():
     for name in SAMPLES:
         for validate in [False,True]:
@@ -282,6 +308,7 @@ if __name__=='__main__':
     test_urls()
     test_text()
     test_encrypted()
+    test_no_pdfcrypt()
     test_transfer()
     test_eol_repair()
     test_diagnoses()

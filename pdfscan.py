@@ -73,6 +73,10 @@ try:
 except ImportError:
     import pdfparse
 try:
+    import pdfcrypt   # (a titkositott file-ok visszafejtese; ha nincs meg, zarva maradnak)
+except ImportError:
+    pdfcrypt=None
+try:
     import pdf2str   # (az elso oldal szovege, content modban; ha nincs meg, kimarad)
 except ImportError:
     pdf2str=None
@@ -270,6 +274,7 @@ def cmd_scan(argv):
             # (a parancssorbol csak a kapcsolok, a konyvtarak nem: azok utvonalak)
             out.write(json.dumps({'meta':{'started':time.strftime('%Y-%m-%d %H:%M:%S'),'roots':len(paths),'python':sys.version,
                 'parser_sha256':hashlib.sha256(open(pdfparse.__file__,'rb').read()).hexdigest(),
+                'pdfcrypt_sha256':hashlib.sha256(open(pdfcrypt.__file__,'rb').read()).hexdigest() if pdfcrypt else None,
                 'pdffeat_sha256':hashlib.sha256(open(pdffeat.__file__,'rb').read()).hexdigest() if pdffeat else None,
                 'opts':dict((k,v) for k,v in opts.items() if k not in ('out','files'))}})+'\n')
         pool=multiprocessing.Pool(opts['jobs'],init_worker,(seen,),maxtasksperchild=2000)

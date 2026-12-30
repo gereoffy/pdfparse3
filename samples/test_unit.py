@@ -8,6 +8,7 @@ import zlib
 
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),".."))
 import pdfparse3 as P
+import pdfcrypt as C
 import gen_samples
 
 def tok(b): return P.parse_pdf_param(b,0,len(b))[1]
@@ -100,39 +101,39 @@ def test_lzw():
 def crypto_backends():
     # a gyors motorok (cryptography, CommonCrypto, libcrypto) kozul azok, amik ezen a gepen betolthetok: [(nev,aes,rc4)]
     l=[]
-    for motor in P._FAST_CRYPTO:
+    for motor in C._FAST_CRYPTO:
         try: aes,rc=motor()
         except Exception: continue
         l.append((motor.__name__,aes,rc))
     return l
 
 def with_crypto(f):
-    # a P._fast_aes / _fast_rc4 / _FAST_CRYPTO visszaallitasa a teszt utan
-    saved=P._fast_aes,P._fast_rc4,P._FAST_CRYPTO
+    # a C._fast_aes / _fast_rc4 / _FAST_CRYPTO visszaallitasa a teszt utan
+    saved=C._fast_aes,C._fast_rc4,C._FAST_CRYPTO
     try: f()
-    finally: P._fast_aes,P._fast_rc4,P._FAST_CRYPTO=saved
+    finally: C._fast_aes,C._fast_rc4,C._FAST_CRYPTO=saved
 
 def test_crypt():
     # FIPS-197 C.1 / C.3 (egy blokk, IV=0), CBC oda-vissza, RC4 tesztvektor, es az R6 hash: a sajat implementacioval (False),
     # az automatikusan valasztott motorral (None), es kulon minden elerheto motorral
     def check():
         for aes,rc in [(False,False),(None,None)]+[(a,r or False) for n,a,r in crypto_backends()]:
-            P._fast_aes=aes
-            P._fast_rc4=rc
+            C._fast_aes=aes
+            C._fast_rc4=rc
             pt=bytes.fromhex('00112233445566778899aabbccddeeff')
             for key,ct in [(bytes(range(16)),'69c4e0d86a7b0430d8cdb78070b4c55a'),(bytes(range(32)),'8ea2b7ca516745bfeafc49904b496089')]:
-                assert P.aes_cbc_encrypt(key,b'\0'*16,pt).hex()==ct
-                assert P.aes_cbc_decrypt(key,b'\0'*16,bytes.fromhex(ct))==pt
+                assert C.aes_cbc_encrypt(key,b'\0'*16,pt).hex()==ct
+                assert C.aes_cbc_decrypt(key,b'\0'*16,bytes.fromhex(ct))==pt
             key=os.urandom(16); iv=os.urandom(16); data=os.urandom(16*50)
-            assert P.aes_cbc_decrypt(key,iv,P.aes_cbc_encrypt(key,iv,data))==data
-            assert P.aes_cbc_decrypt(key,iv,P.aes_cbc_encrypt(key,iv,data)+b'xyz')==data   # csonka utolso blokk: eldobva
-            assert P.aes_cbc_decrypt(key,iv,b'')==b''
-            assert P.aes_cbc_decrypt(bytearray(key),memoryview(iv),bytearray(16*3))==P.aes_cbc_decrypt(key,iv,bytes(16*3))
-            assert P.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
-            assert P.rc4(bytes([1,2,3,4,5]),bytes(16)).hex()=='b2396305f03dc027ccc3524a0a1118a8'   # RFC 6229
-            assert P.rc4(bytearray(b'Key'),memoryview(b'Plaintext'))==P.rc4(b'Key',b'Plaintext') and P.rc4(b'Key',b'')==b''
-            assert len(P.pdf_hash_2b(b'',b'12345678',b''))==32
-            for f in (P.aes_cbc_decrypt,P.aes_cbc_encrypt):      # rossz kulcs / IV hossz: mindig ugyanugy kivetel
+            assert C.aes_cbc_decrypt(key,iv,C.aes_cbc_encrypt(key,iv,data))==data
+            assert C.aes_cbc_decrypt(key,iv,C.aes_cbc_encrypt(key,iv,data)+b'xyz')==data   # csonka utolso blokk: eldobva
+            assert C.aes_cbc_decrypt(key,iv,b'')==b''
+            assert C.aes_cbc_decrypt(bytearray(key),memoryview(iv),bytearray(16*3))==C.aes_cbc_decrypt(key,iv,bytes(16*3))
+            assert C.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
+            assert C.rc4(bytes([1,2,3,4,5]),bytes(16)).hex()=='b2396305f03dc027ccc3524a0a1118a8'   # RFC 6229
+            assert C.rc4(bytearray(b'Key'),memoryview(b'Plaintext'))==C.rc4(b'Key',b'Plaintext') and C.rc4(b'Key',b'')==b''
+            assert len(C.pdf_hash_2b(b'',b'12345678',b''))==32
+            for f in (C.aes_cbc_decrypt,C.aes_cbc_encrypt):      # rossz kulcs / IV hossz: mindig ugyanugy kivetel
                 for k,v in [(b'',iv),(key[:15],iv),(key,iv[:15]),(key,b'')]:
                     try: f(k,v,data)
                     except Exception: continue
@@ -147,11 +148,11 @@ def test_crypt_backends():
         if sys.platform=='darwin': assert '_fast_commoncrypto' in [m[0] for m in motors]
         for i in range(150):
             key=os.urandom((16,24,32)[i%3]); iv=os.urandom(16); data=os.urandom(i*7); rkey=os.urandom(i%32+1)
-            def run(): return P.aes_cbc_decrypt(key,iv,data),P.aes_cbc_encrypt(key,iv,data),P.rc4(rkey,data)
-            P._fast_aes=P._fast_rc4=False
+            def run(): return C.aes_cbc_decrypt(key,iv,data),C.aes_cbc_encrypt(key,iv,data),C.rc4(rkey,data)
+            C._fast_aes=C._fast_rc4=False
             own=run()
             for name,aes,rc in motors:
-                P._fast_aes=aes; P._fast_rc4=rc or False
+                C._fast_aes=aes; C._fast_rc4=rc or False
                 assert run()==own,(name,len(key),len(rkey),len(data))
     with_crypto(check)
 
@@ -164,21 +165,21 @@ def test_crypt_fallback():
         return f,f
     def felig(): return (lambda key,iv,data,encrypt: own_aes(key,iv,data,encrypt)),None      # AES van, RC4 nincs
     def own_aes(key,iv,data,encrypt):
-        saved=P._fast_aes
-        P._fast_aes=False
-        try: return (P.aes_cbc_encrypt if encrypt else P.aes_cbc_decrypt)(key,iv,data)
-        finally: P._fast_aes=saved
+        saved=C._fast_aes
+        C._fast_aes=False
+        try: return (C.aes_cbc_encrypt if encrypt else C.aes_cbc_decrypt)(key,iv,data)
+        finally: C._fast_aes=saved
     def check():
         for motors,aes in [((),False),((nincs,rossz,hibas),False),((rossz,felig),True)]:
-            P._FAST_CRYPTO=motors
-            P._fast_aes=P._fast_rc4=None
-            assert P.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
-            assert P.aes_cbc_encrypt(bytes(range(16)),bytes(16),bytes(16)).hex()=='c6a13b37878f5b826f4f8162a1c8d879'
-            assert bool(P._fast_aes)==aes and P._fast_rc4 is False
-        P._FAST_CRYPTO=(rossz,)
-        P._fast_aes=P._fast_rc4=False          # kikapcsolva: a betoltes sem irja felul
-        P._fast_load()
-        assert P._fast_aes is False and P._fast_rc4 is False
+            C._FAST_CRYPTO=motors
+            C._fast_aes=C._fast_rc4=None
+            assert C.rc4(b'Key',b'Plaintext').hex()=='bbf316e8d940af0ad3'
+            assert C.aes_cbc_encrypt(bytes(range(16)),bytes(16),bytes(16)).hex()=='c6a13b37878f5b826f4f8162a1c8d879'
+            assert bool(C._fast_aes)==aes and C._fast_rc4 is False
+        C._FAST_CRYPTO=(rossz,)
+        C._fast_aes=C._fast_rc4=False          # kikapcsolva: a betoltes sem irja felul
+        C._fast_load()
+        assert C._fast_aes is False and C._fast_rc4 is False
     with_crypto(check)
 
 def test_objs_content():

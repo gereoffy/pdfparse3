@@ -177,14 +177,14 @@ def tnef(data,fname):
             +attr(2,0x0006800F,data)                                              # attAttachData
             +attr(2,0x00069005,props))                                            # attAttachment
 
-# valodi (Standard security handler) titkositas a pdfparse sajat RC4 / AES fuggvenyeivel: RC4 128 bit (V2 R3),
+# valodi (Standard security handler) titkositas a pdfcrypt.py RC4 / AES fuggvenyeivel: RC4 128 bit (V2 R3),
 # AES-128 (V4 R4 AESV2), AES-256 (V5 R6 AESV3), ures felhasznaloi jelszoval ("owner" tulajdonosi jelszoval), es egy
 # felhasznaloi jelszavas ("secret") RC4 valtozat, amit ures jelszoval nem lehet visszafejteni. Bennuk titkositott
 # JS, URI, tomoritett content stream es csatolmany (a nevevel).
 def gen_encrypted():
     import hashlib,struct,os,sys
     sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..'))
-    from pdfparse3 import rc4,aes_cbc_encrypt,pdf_hash_2b,PDF_PAD
+    from pdfcrypt import rc4,aes_cbc_encrypt,pdf_hash_2b,PDF_PAD
     md5=lambda x: hashlib.md5(x).digest()
     ID=bytes(range(0x30,0x40))
     P=-44
