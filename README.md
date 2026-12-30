@@ -113,6 +113,42 @@ Encrypted files: of the 160 encrypted PDFs of the local corpus, 135 are protecte
 
 The effect: on one of the servers 1,046 files counted as damaged with the old additive scoring, and about 380 with the calibrated scoring (estimated from the log); most of the difference was writer program bugs (every viewer opened them).
 
+### 2.6 Speed
+
+`PDFParser.parse()` with CPython 3.14.11, on one thread (i9-13900K, 2026-12-24), on 632 randomly chosen real PDFs of the local corpus with distinct content; without reading the file, the better of two runs. Content mode, in ms per file:
+
+| Size | Files | Median | Mean | p95 | Max | MB/s |
+|---|---|---|---|---|---|---|
+| 80–125 KB | 422 | 4.2 | 5.8 | 13 | 65 | 17 |
+| 1–3 MB | 120 | 38 | 98 | 464 | 1,622 | 17 |
+| 3–10 MB | 57 | 137 | 208 | 764 | 979 | 25 |
+| over 10 MB | 33 | 302 | 601 | 2,747 | 6,877 | 38 |
+| **over 1 MB, total** | **210** | **70** | **207** | **698** | **6,877** | **29** |
+
+98% of the files over 1 MB are done within 1 s; the slowest one is 76 MB. Validate mode is only 4–6% faster. The time depends on the structure of the file rather than on its size: about 60% of it is reading the tokens and the objects, and only 7–11% is the zlib decompression, so many small objects slow it down, while large images hardly do. The `cryptography` package was not installed, so the AES-encrypted files were decrypted by the built-in code (6.1): the 9 encrypted files ran at about 5 MB/s.
+
+The text extraction (`pdf2str.first_page_text`, 4.5) comes on top of this: median 10 ms, at most 355 ms for the files of 80–125 KB, and median 19 ms, at most 1.7 s over 1 MB. A comparison with other programs is in 4.5.
+
+**pypy3** (PyPy 8.0.0, Python 3.12.14), on the same 210 files over 1 MB, in the same way, after warming up; content mode, in ms per file (CPython 3.14 in parentheses):
+
+| Size | Files | Median (3.14) | Mean (3.14) | Max (3.14) | MB/s (3.14) |
+|---|---|---|---|---|---|
+| 1–3 MB | 120 | 13 (38) | 21 (98) | 119 (1,622) | 82 (17) |
+| 3–10 MB | 57 | 48 (137) | 57 (208) | 228 (979) | 90 (25) |
+| over 10 MB | 33 | 108 (302) | 216 (601) | 3,269 (6,877) | 105 (38) |
+| **total** | **210** | **22 (70)** | **61 (207)** | **3,269 (6,877)** | **97 (29)** |
+
+In total time this is 3.4 times faster than CPython 3.14, on a typical file 2.4 times; the difference is larger on the slow files (a 14 MB file: 0.37 s instead of 2.75 s). The text extraction is 5.4 times faster in total time.
+
+**In a cold start most of this advantage is gone**, because the JIT compiler of pypy has no time to warm up. With a new process for every file (40 random files over 1 MB):
+
+| | pypy3 | CPython 3.14 |
+|---|---|---|
+| `parse()`, median / mean | 92 / 119 ms | 86 / 179 ms |
+| the whole run with starting the interpreter, median / mean | 198 / 225 ms | 162 / 257 ms |
+
+So on a typical file pypy is even slower this way, and only the slow files gain from it. If one process handles several files, pypy makes up for its disadvantage (starting included) within the first 6 files over 1 MB, but on files of about 100 KB it only draws level after about 60 (10 random samples each). In practice: pypy for bulk scanning (`pdfscan.py`) and for a filter that keeps running, CPython if a new process starts for every PDF.
+
 ## 3. Processing flow (`PDFParser.parse`)
 
 ```

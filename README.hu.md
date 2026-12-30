@@ -113,6 +113,42 @@ A titkosított fájlok: a helyi korpusz 160 titkosított PDF-jéből 135 csak tu
 
 A hatás: az egyik szerveren a régi összegző pontozással 1046 fájl számított sérültnek, a kalibrált pontozással kb. 380 (a naplóból becsülve); a különbség zöme az író programok hibája volt (minden megjelenítő megnyitotta).
 
+### 2.6 Sebesség
+
+A `PDFParser.parse()` CPython 3.14.11-gyel, egy szálon (i9-13900K, 2026-12-24), a helyi korpusz 632 véletlenszerűen választott, különböző tartalmú valós PDF-jén; a fájl beolvasása nélkül, két futásból a jobbik. Content mód, ms fájlonként:
+
+| Méret | Fájl | Medián | Átlag | p95 | Max | MB/s |
+|---|---|---|---|---|---|---|
+| 80–125 KB | 422 | 4,2 | 5,8 | 13 | 65 | 17 |
+| 1–3 MB | 120 | 38 | 98 | 464 | 1622 | 17 |
+| 3–10 MB | 57 | 137 | 208 | 764 | 979 | 25 |
+| 10 MB fölött | 33 | 302 | 601 | 2747 | 6877 | 38 |
+| **1 MB fölött összesen** | **210** | **70** | **207** | **698** | **6877** | **29** |
+
+Az 1 MB fölötti fájlok 98%-a 1 s-on belül kész; a leglassabb egy 76 MB-os. A validate mód csak 4–6%-kal gyorsabb. Az idő inkább a fájl szerkezetétől függ, mint a méretétől: kb. 60%-a a tokenek és az objektumok olvasása, és csak 7–11%-a a zlib-kibontás, ezért a sok apró objektum lassít, a nagy képek alig. A `cryptography` csomag nem volt telepítve, így az AES-sel titkosított fájlokat a beépített kód fejtette vissza (6.1): a 9 titkosított fájl kb. 5 MB/s-mal futott.
+
+A szövegkinyerés (`pdf2str.first_page_text`, 4.5) ezen felül jön: a 80–125 KB-os fájloknál medián 10 ms, legfeljebb 355 ms, 1 MB fölött medián 19 ms, legfeljebb 1,7 s. Összevetés más programokkal: 4.5.
+
+**pypy3** (PyPy 8.0.0, Python 3.12.14), ugyanazon a 210 darab 1 MB fölötti fájlon, ugyanúgy mérve, bemelegedve; content mód, ms fájlonként (zárójelben a CPython 3.14):
+
+| Méret | Fájl | Medián (3.14) | Átlag (3.14) | Max (3.14) | MB/s (3.14) |
+|---|---|---|---|---|---|
+| 1–3 MB | 120 | 13 (38) | 21 (98) | 119 (1622) | 82 (17) |
+| 3–10 MB | 57 | 48 (137) | 57 (208) | 228 (979) | 90 (25) |
+| 10 MB fölött | 33 | 108 (302) | 216 (601) | 3269 (6877) | 105 (38) |
+| **összesen** | **210** | **22 (70)** | **61 (207)** | **3269 (6877)** | **97 (29)** |
+
+Ez összidőben 3,4-szer gyorsabb a CPython 3.14-nél, egy jellemző fájlon 2,4-szer; a lassú fájlokon nagyobb a különbség (egy 14 MB-os fájl: 2,75 s helyett 0,37 s). A szövegkinyerés összidőben 5,4-szer gyorsabb.
+
+**Hidegen indítva ennek az előnynek a nagy része eltűnik**, mert a pypy JIT-fordítójának nincs ideje bemelegedni. Fájlonként új processzel (40 véletlen, 1 MB fölötti fájl):
+
+| | pypy3 | CPython 3.14 |
+|---|---|---|
+| `parse()`, medián / átlag | 92 / 119 ms | 86 / 179 ms |
+| a teljes futás az értelmező indításával, medián / átlag | 198 / 225 ms | 162 / 257 ms |
+
+Egy jellemző fájlon tehát így a pypy még lassabb is, csak a lassú fájlok nyernek vele. Ha egy processz több fájlt dolgoz fel, a pypy a hátrányát (az indítással együtt) 1 MB fölötti fájloknál az első 6 fájlon belül behozza, a kb. 100 KB-osoknál viszont csak kb. 60 fájl után éri utol a CPythont (10–10 véletlen minta). A gyakorlatban: tömeges vizsgálathoz (`pdfscan.py`) és folyamatosan futó szűrőhöz pypy, ha minden PDF-hez új processz indul, CPython.
+
 ## 3. A feldolgozás menete (`PDFParser.parse`)
 
 ```
